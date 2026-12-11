@@ -9,7 +9,9 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chromium } from '/opt/appjet/browser/node_modules/playwright/index.js';
+import playwright from '/opt/appjet/browser/node_modules/playwright/index.js';
+
+const { chromium } = playwright;
 
 const PORT = 3199;
 const BASE = `http://127.0.0.1:${PORT}`;
