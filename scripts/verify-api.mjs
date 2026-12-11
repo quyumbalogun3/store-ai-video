@@ -1,0 +1,219 @@
+/**
+ * End-to-end API check for Store AI Video.
+ *
+ * Verifies the parts that are real today (accounts, sessions, job history,
+ * Naira wallet ledger) and — importantly — that the unconnected AI and payment
+ * integrations report honestly instead of faking a render or a payment.
+ *
+ * Run with: npm test
+ */
+import { spawn } from 'node:child_process';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+
+const PORT = 3999;
+const BASE = `http://127.0.0.1:${PORT}`;
+const PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
+
+const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sav-api-check-'));
+const failures = [];
+let passed = 0;
+
+function check(name, condition, detail) {
+  if (condition) {
+    passed += 1;
+    console.log(`  ok  ${name}`);
+  } else {
+    failures.push(`${name}${detail ? ` — ${detail}` : ''}`);
+    console.log(`FAIL  ${name}${detail ? ` — ${detail}` : ''}`);
+  }
+}
+
+const server = spawn(process.execPath, ['server/index.js'], {
+  env: { ...process.env, PORT: String(PORT), DATA_DIR: dataDir, NODE_ENV: 'production' },
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+
+let serverLog = '';
+server.stdout.on('data', (chunk) => {
+  serverLog += chunk.toString();
+});
+server.stderr.on('data', (chunk) => {
+  serverLog += chunk.toString();
+});
+
+async function waitForServer(timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(`${BASE}/api/health`);
+      if (response.ok) return true;
+    } catch {
+      /* not listening yet */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  return false;
+}
+
+async function call(pathname, { method = 'GET', body, cookie } = {}) {
+  const response = await fetch(`${BASE}${pathname}`, {
+    method,
+    headers: {
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+      ...(cookie ? { Cookie: cookie } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let json = null;
+  try {
+    json = await response.json();
+  } catch {
+    json = null;
+  }
+  return { status: response.status, json, setCookie: response.headers.get('set-cookie') };
+}
+
+try {
+  const ready = await waitForServer();
+  check('server starts and answers /api/health', ready, serverLog.slice(-400));
+  if (!ready) throw new Error('server did not start');
+
+  /* ---------------- catalog / integration honesty ---------------- */
+  const catalog = await call('/api/catalog');
+  check('GET /api/catalog returns 200', catalog.status === 200, String(catalog.status));
+  check(
+    'catalog exposes a model list with Naira currency',
+    Array.isArray(catalog.json?.models) && catalog.json.models.length >= 3,
+    JSON.stringify(catalog.json?.models?.length),
+  );
+  check('catalog currency is NGN', catalog.json?.currency === 'NGN', catalog.json?.currency);
+  check(
+    'AI video integration reports NOT connected',
+    catalog.json?.integrations?.video?.connected === false,
+    JSON.stringify(catalog.json?.integrations?.video),
+  );
+  check(
+    'payment integration reports NOT connected',
+    catalog.json?.integrations?.payments?.connected === false,
+    JSON.stringify(catalog.json?.integrations?.payments),
+  );
+
+  /* ---------------- accounts & sessions ---------------- */
+  const email = `check.${Date.now()}@example.com`;
+  const password = 'StudioPass123';
+
+  const unauth = await call('/api/generations');
+  check('protected route rejects anonymous requests', unauth.status === 401, String(unauth.status));
+
+  const register = await call('/api/auth/register', {
+    method: 'POST',
+    body: { name: 'Ada Obi', email, password },
+  });
+  check('POST /api/auth/register creates the account', register.status === 201, String(register.status));
+  check('register returns the public user', register.json?.user?.email === email);
+  check(
+    'register never returns a password hash',
+    !('passwordHash' in (register.json?.user || {})),
+    Object.keys(register.json?.user || {}).join(','),
+  );
+  const cookie = (register.setCookie || '').split(';')[0];
+  check('register sets an httpOnly session cookie', Boolean(cookie) && /HttpOnly/i.test(register.setCookie || ''));
+
+  const me = await call('/api/auth/me', { cookie });
+  check('session cookie authenticates /api/auth/me', me.json?.user?.email === email);
+
+  const duplicate = await call('/api/auth/register', {
+    method: 'POST',
+    body: { name: 'Ada Obi', email, password },
+  });
+  check('duplicate email is rejected', duplicate.status === 409, String(duplicate.status));
+
+  const badLogin = await call('/api/auth/login', {
+    method: 'POST',
+    body: { email, password: 'wrong-password' },
+  });
+  check('wrong password is rejected', badLogin.status === 401, String(badLogin.status));
+
+  const goodLogin = await call('/api/auth/login', { method: 'POST', body: { email, password } });
+  check('correct password signs in', goodLogin.status === 200, String(goodLogin.status));
+
+  /* ---------------- generation: honest not-connected behaviour ---------------- */
+  const modelId = catalog.json?.models?.[0]?.id;
+  const create = await call('/api/generations', {
+    method: 'POST',
+    cookie,
+    body: {
+      prompt: 'Slow cinematic push in on the subject while dust drifts through light',
+      modelId,
+      durationSeconds: catalog.json?.durations?.[0],
+      aspectRatio: '16:9',
+      imageName: 'portrait.png',
+      imageDataUrl: PNG,
+    },
+  });
+  check('POST /api/generations accepts a valid job', create.status === 202, String(create.status));
+  check(
+    'job is NOT marked ready/rendered without a provider',
+    create.json?.generation?.status === 'awaiting_provider',
+    create.json?.generation?.status,
+  );
+  check('no fabricated video URL is returned', create.json?.generation?.videoUrl === null);
+  check(
+    'job response repeats the not-connected integration state',
+    create.json?.integration?.connected === false,
+  );
+
+  const list = await call('/api/generations', { cookie });
+  check('job appears in the user history', list.json?.generations?.length === 1);
+  const jobId = list.json?.generations?.[0]?.id;
+
+  const download = await call(`/api/generations/${jobId}/download`, { cookie });
+  check(
+    'download refuses to serve a video that was never rendered',
+    download.status === 409 && download.json?.error === 'no_video_file',
+    `${download.status} ${download.json?.error}`,
+  );
+
+  const invalid = await call('/api/generations', {
+    method: 'POST',
+    cookie,
+    body: { prompt: 'short', modelId, durationSeconds: 4, imageDataUrl: PNG },
+  });
+  check('too-short prompt is rejected', invalid.status === 400, String(invalid.status));
+
+  /* ---------------- wallet: Naira ledger, no fake funding ---------------- */
+  const wallet = await call('/api/wallet', { cookie });
+  check('GET /api/wallet returns a Naira balance', wallet.json?.balanceKobo === 0, String(wallet.json?.balanceKobo));
+  check('wallet currency is NGN', wallet.json?.currency === 'NGN');
+
+  const topUp = await call('/api/wallet/topup', { method: 'POST', cookie, body: { amountKobo: 500_000 } });
+  check(
+    'top-up reports the payment provider is not connected',
+    topUp.status === 503 && topUp.json?.error === 'payments_not_connected',
+    `${topUp.status} ${topUp.json?.error}`,
+  );
+  const walletAfter = await call('/api/wallet', { cookie });
+  check('no balance is credited by a fake payment', walletAfter.json?.balanceKobo === 0);
+
+  /* ---------------- logout ---------------- */
+  const logout = await call('/api/auth/logout', { method: 'POST', cookie });
+  check('logout succeeds', logout.status === 200);
+  const afterLogout = await call('/api/generations', { cookie });
+  check('session is invalid after logout', afterLogout.status === 401, String(afterLogout.status));
+} catch (error) {
+  failures.push(`unexpected error: ${error.message}`);
+} finally {
+  server.kill('SIGTERM');
+  await fs.rm(dataDir, { recursive: true, force: true });
+}
+
+console.log(`\n${passed} passed, ${failures.length} failed`);
+if (failures.length) {
+  console.error('\nFailures:');
+  for (const failure of failures) console.error(` - ${failure}`);
+  process.exit(1);
+}
+console.log('All Store AI Video API checks passed.');
