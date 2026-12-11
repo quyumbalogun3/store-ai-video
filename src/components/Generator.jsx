@@ -15,21 +15,17 @@ import {
   UploadIcon,
 } from './Icons.jsx';
 import StatusBadge from './StatusBadge.jsx';
+import {
+  ACCEPT_ATTRIBUTE,
+  describeUploadError,
+  formatBytes,
+  inspectUploadFile,
+  prepareImage,
+} from '../lib/imageUpload.js';
 
 const DRAFT_KEY = 'sav_generation_draft';
-const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
 const MIN_PROMPT = 8;
 const MAX_PROMPT = 1200;
-const MAX_DIMENSION = 1600;
-
-/* Accepted source formats. `label` is what the user sees, `encode` is what the
-   canvas re-encodes to — PNG and WebP stay in their own format so transparency
-   survives the upload pipeline. */
-const FORMATS = {
-  'image/jpeg': { label: 'JPG', encode: 'image/jpeg', quality: 0.86 },
-  'image/png': { label: 'PNG', encode: 'image/png' },
-  'image/webp': { label: 'WEBP', encode: 'image/webp', quality: 0.9 },
-};
 
 const PROMPT_IDEAS = [
   {
@@ -50,89 +46,12 @@ const PROMPT_IDEAS = [
   },
 ];
 
-/** Resolve the real image format, falling back to the file extension when the
- *  browser reports an empty or non-standard MIME type. */
-function resolveFormat(file) {
-  const type = String(file.type || '').toLowerCase();
-  if (type === 'image/jpg') return 'image/jpeg';
-  if (FORMATS[type]) return type;
-
-  const name = String(file.name || '').toLowerCase();
-  if (/\.jpe?g$/.test(name)) return 'image/jpeg';
-  if (/\.png$/.test(name)) return 'image/png';
-  if (/\.webp$/.test(name)) return 'image/webp';
-  return null;
-}
-
-function formatBytes(bytes) {
-  if (!bytes) return '0 KB';
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-/** Decode, downscale and re-encode the chosen file, keeping its format. */
-function prepareImage(file, format) {
-  return new Promise((resolve, reject) => {
-    const objectUrl = URL.createObjectURL(file);
-    const image = new Image();
-
-    image.onload = () => {
-      try {
-        const width = image.naturalWidth || image.width;
-        const height = image.naturalHeight || image.height;
-        if (!width || !height) throw new Error('That image appears to be empty.');
-
-        const scale = Math.min(1, MAX_DIMENSION / Math.max(width, height));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(width * scale));
-        canvas.height = Math.max(1, Math.round(height * scale));
-
-        const context = canvas.getContext('2d');
-        if (!context) throw new Error('Your browser could not process that image.');
-
-        const spec = FORMATS[format];
-        // JPEG has no alpha channel; paint a dark backdrop so transparency does
-        // not turn into white blocks. PNG/WebP keep their alpha.
-        if (spec.encode === 'image/jpeg') {
-          context.fillStyle = '#0a0a18';
-          context.fillRect(0, 0, canvas.width, canvas.height);
-        }
-        context.drawImage(image, 0, 0, canvas.width, canvas.height);
-
-        const dataUrl = spec.quality
-          ? canvas.toDataURL(spec.encode, spec.quality)
-          : canvas.toDataURL(spec.encode);
-
-        resolve({
-          dataUrl,
-          name: file.name || `upload.${spec.label.toLowerCase()}`,
-          size: file.size,
-          width,
-          height,
-          format: spec.label,
-          encodedBytes: Math.round((dataUrl.length * 3) / 4),
-        });
-      } catch (error) {
-        reject(error);
-      } finally {
-        URL.revokeObjectURL(objectUrl);
-      }
-    };
-
-    image.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      reject(new Error('That file could not be read as an image. Try another JPG, PNG or WebP.'));
-    };
-
-    image.src = objectUrl;
-  });
-}
-
 export default function Generator({ variant = 'hero', onCreated }) {
   const { user, catalog } = useAuth();
   const { notify } = useToast();
   const navigate = useNavigate();
   const fileInputRef = useRef(null);
+  const dropzoneRef = useRef(null);
   const promptRef = useRef(null);
   const modelGroupRef = useRef(null);
   const restoredDraft = useRef(false);
@@ -186,43 +105,43 @@ export default function Generator({ variant = 'hero', onCreated }) {
     if (duration > model.maxDuration) setDuration(model.maxDuration);
   }
 
+  /** Handle a picked or dropped file. Never throws: every failure becomes an
+   *  actionable message in the field error slot. */
   async function acceptFile(file) {
     setError('');
-    if (!file) return;
-
-    const format = resolveFormat(file);
-    if (!format) {
+    if (!file) {
       setErrors((current) => ({
         ...current,
-        image: 'Unsupported file. Please choose a JPG, PNG or WebP image.',
-      }));
-      return;
-    }
-    if (file.size > MAX_UPLOAD_BYTES) {
-      setErrors((current) => ({
-        ...current,
-        image: `That image is ${formatBytes(file.size)}. Please choose a file under 12 MB.`,
+        image:
+          'No image was selected. Tap the upload area and pick a JPG, PNG or WebP from your gallery or files.',
       }));
       return;
     }
 
     setReading(true);
     try {
+      // Validation lives in the shared module so it stays unit-tested and always
+      // reports a message the user can act on.
+      const { format, label } = await inspectUploadFile(file);
       const prepared = await prepareImage(file, format);
       setImage(prepared);
       setErrors((current) => ({ ...current, image: undefined }));
       setResult(null);
-      notify(`${prepared.format} image ready · ${prepared.width}×${prepared.height}`, 'success');
+      notify(`${label} image ready · ${prepared.width}×${prepared.height}`, 'success');
     } catch (uploadError) {
-      setErrors((current) => ({ ...current, image: uploadError.message }));
+      setImage(null);
+      setErrors((current) => ({ ...current, image: describeUploadError(uploadError) }));
     } finally {
       setReading(false);
     }
   }
 
   function onFileChange(event) {
-    acceptFile(event.target.files?.[0]);
-    event.target.value = '';
+    const input = event.target;
+    const file = input.files && input.files.length > 0 ? input.files[0] : null;
+    // Reset so picking the same file again still fires a change event.
+    input.value = '';
+    acceptFile(file);
   }
 
   function onDrop(event) {
@@ -267,7 +186,7 @@ export default function Generator({ variant = 'hero', onCreated }) {
 
     if (nextErrors.image || nextErrors.prompt || nextErrors.model) {
       setError('Check the highlighted fields before generating.');
-      if (nextErrors.image) fileInputRef.current?.click();
+      if (nextErrors.image) dropzoneRef.current?.focus();
       else if (nextErrors.prompt) promptRef.current?.focus();
       else modelGroupRef.current?.focus();
       return;
@@ -345,30 +264,38 @@ export default function Generator({ variant = 'hero', onCreated }) {
                 </span>
               </div>
               <div className="upload-preview-actions">
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => fileInputRef.current?.click()}
-                >
+                {/* A <label> activates the file input natively — no scripted
+                    .click(), which some Android browsers refuse. */}
+                <label className="btn btn-ghost btn-sm" htmlFor="source-image">
                   <UploadIcon width={14} height={14} /> Replace
-                </button>
+                </label>
                 <button type="button" className="btn btn-ghost btn-sm btn-danger-ghost" onClick={removeImage}>
                   Remove
                 </button>
               </div>
             </div>
           ) : (
-            <div
+            /* The dropzone is a <label> bound to the file input: tapping it is a
+               native user gesture, so Android opens the gallery / file manager
+               and never asks for camera or microphone permission. */
+            <label
+              ref={dropzoneRef}
               className={`dropzone ${dragging ? 'is-dragging' : ''} ${reading ? 'is-reading' : ''}`}
-              role="button"
+              htmlFor="source-image"
               tabIndex={0}
               aria-label="Upload a source image"
               aria-describedby={errors.image ? 'source-image-error' : undefined}
-              onClick={() => fileInputRef.current?.click()}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' || event.key === ' ') {
                   event.preventDefault();
-                  fileInputRef.current?.click();
+                  try {
+                    fileInputRef.current?.click();
+                  } catch (keyboardError) {
+                    setErrors((current) => ({
+                      ...current,
+                      image: describeUploadError(keyboardError),
+                    }));
+                  }
                 }
               }}
               onDragOver={(event) => {
@@ -391,15 +318,19 @@ export default function Generator({ variant = 'hero', onCreated }) {
                 <em>PNG</em>
                 <em>WEBP</em>
               </span>
-            </div>
+            </label>
           )}
 
+          {/* Standard file input. `accept="image/*"` lets Android offer both the
+              gallery and the file manager, and there is deliberately no `capture`
+              attribute, so no camera or microphone permission is ever requested. */}
           <input
             ref={fileInputRef}
             id="source-image"
+            name="source-image"
             type="file"
-            accept="image/jpeg,image/jpg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
-            className="sr-only"
+            accept={ACCEPT_ATTRIBUTE}
+            className="file-input-hidden"
             onChange={onFileChange}
           />
 
