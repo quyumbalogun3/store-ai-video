@@ -1954,6 +1954,9 @@ dd {
 .studio-page {
   position: relative;
   padding-top: clamp(30px, 4vw, 48px);
+  /* The decorative glow is wider than small screens; clip it instead of
+     letting it widen the document on mobile. */
+  overflow-x: clip;
 }
 
 .studio-glow {
@@ -3523,6 +3526,21 @@ dd {
   .generator-form .btn-lg {
     padding: 13px 16px;
     font-size: 0.92rem;
+  }
+
+  .preview-stage {
+    /* The inline aspect ratio plus a fixed min-height would force a stage
+       wider than a phone screen (220px x 16/9 = 391px), so drop the ratio
+       and let the stage follow the container width. */
+    aspect-ratio: auto !important;
+    min-height: 200px;
+    max-width: 100%;
+  }
+
+  .preview-stage img {
+    max-width: 100%;
+    max-height: 240px;
+    object-fit: contain;
   }
 
   .preview-topbar {
