@@ -331,7 +331,7 @@ api.post('/generations', requireAuth, async (req, res, next) => {
     if (!DURATIONS.includes(durationSeconds) || durationSeconds > model.maxDuration) {
       return res.status(400).json({
         error: 'invalid_duration',
-        message: `Choose a duration between 4 and ${model.maxDuration} seconds for ${model.name}.`,
+        message: `Choose ${DURATIONS.join(' or ')} seconds for ${model.name}.`,
       });
     }
     if (!/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(imageDataUrl)) {

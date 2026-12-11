@@ -180,9 +180,97 @@ try {
   const invalid = await call('/api/generations', {
     method: 'POST',
     cookie,
-    body: { prompt: 'short', modelId, durationSeconds: 4, imageDataUrl: PNG },
+    body: { prompt: 'short', modelId, durationSeconds: 5, imageDataUrl: PNG },
   });
   check('too-short prompt is rejected', invalid.status === 400, String(invalid.status));
+
+  /* ---------------- creation contract: durations + required fields ---------------- */
+  check(
+    'catalogue offers 5 and 10 second durations',
+    JSON.stringify(catalog.json?.durations) === JSON.stringify([5, 10]),
+    JSON.stringify(catalog.json?.durations),
+  );
+
+  for (const seconds of [5, 10]) {
+    const job = await call('/api/generations', {
+      method: 'POST',
+      cookie,
+      body: {
+        prompt: `A ${seconds} second clip of the subject turning slowly toward camera`,
+        modelId,
+        durationSeconds: seconds,
+        aspectRatio: '9:16',
+        imageDataUrl: PNG,
+        imageName: 'portrait.webp',
+      },
+    });
+    check(
+      `${seconds}-second jobs are accepted`,
+      job.status === 202 && job.json?.generation?.durationSeconds === seconds,
+      `${job.status} ${job.json?.generation?.durationSeconds}`,
+    );
+    check(
+      `${seconds}-second job is still not rendered without a provider`,
+      job.json?.generation?.status === 'awaiting_provider',
+      job.json?.generation?.status,
+    );
+  }
+
+  const badDuration = await call('/api/generations', {
+    method: 'POST',
+    cookie,
+    body: {
+      prompt: 'A clip of the subject turning slowly toward camera',
+      modelId,
+      durationSeconds: 7,
+      imageDataUrl: PNG,
+    },
+  });
+  check(
+    'unsupported duration is rejected',
+    badDuration.status === 400 && badDuration.json?.error === 'invalid_duration',
+    `${badDuration.status} ${badDuration.json?.error}`,
+  );
+
+  const noImage = await call('/api/generations', {
+    method: 'POST',
+    cookie,
+    body: {
+      prompt: 'A clip of the subject turning slowly toward camera',
+      modelId,
+      durationSeconds: 5,
+      imageDataUrl: '',
+    },
+  });
+  check(
+    'missing image is rejected',
+    noImage.status === 400 && noImage.json?.error === 'invalid_image',
+    `${noImage.status} ${noImage.json?.error}`,
+  );
+
+  const noPrompt = await call('/api/generations', {
+    method: 'POST',
+    cookie,
+    body: { prompt: '   ', modelId, durationSeconds: 5, imageDataUrl: PNG },
+  });
+  check(
+    'missing prompt is rejected',
+    noPrompt.status === 400 && noPrompt.json?.error === 'prompt_too_short',
+    `${noPrompt.status} ${noPrompt.json?.error}`,
+  );
+
+  const webp = await call('/api/generations', {
+    method: 'POST',
+    cookie,
+    body: {
+      prompt: 'The product rotates as light sweeps across its glossy surface',
+      modelId,
+      durationSeconds: 10,
+      imageDataUrl: WEBP,
+      imageName: 'product.webp',
+    },
+  });
+  check('WebP uploads are accepted', webp.status === 202, `${webp.status} ${webp.json?.error}`);
 
   /* ---------------- wallet: Naira ledger, no fake funding ---------------- */
   const wallet = await call('/api/wallet', { cookie });
