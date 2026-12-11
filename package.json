@@ -11,7 +11,7 @@
     "dev": "vite",
     "dev:server": "node server/index.js",
     "build": "vite build",
-    "test": "node scripts/verify-api.mjs",
+    "test": "node scripts/verify-api.mjs && node scripts/verify-upload.mjs",
     "start": "node server/index.js",
     "preview": "vite preview"
   },
