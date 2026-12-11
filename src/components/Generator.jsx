@@ -18,6 +18,18 @@ import StatusBadge from './StatusBadge.jsx';
 
 const DRAFT_KEY = 'sav_generation_draft';
 const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
+const MIN_PROMPT = 8;
+const MAX_PROMPT = 1200;
+const MAX_DIMENSION = 1600;
+
+/* Accepted source formats. `label` is what the user sees, `encode` is what the
+   canvas re-encodes to — PNG and WebP stay in their own format so transparency
+   survives the upload pipeline. */
+const FORMATS = {
+  'image/jpeg': { label: 'JPG', encode: 'image/jpeg', quality: 0.86 },
+  'image/png': { label: 'PNG', encode: 'image/png' },
+  'image/webp': { label: 'WEBP', encode: 'image/webp', quality: 0.9 },
+};
 
 const PROMPT_IDEAS = [
   {
@@ -38,29 +50,80 @@ const PROMPT_IDEAS = [
   },
 ];
 
-function readFileAsImage(file, maxDimension = 1280) {
+/** Resolve the real image format, falling back to the file extension when the
+ *  browser reports an empty or non-standard MIME type. */
+function resolveFormat(file) {
+  const type = String(file.type || '').toLowerCase();
+  if (type === 'image/jpg') return 'image/jpeg';
+  if (FORMATS[type]) return type;
+
+  const name = String(file.name || '').toLowerCase();
+  if (/\.jpe?g$/.test(name)) return 'image/jpeg';
+  if (/\.png$/.test(name)) return 'image/png';
+  if (/\.webp$/.test(name)) return 'image/webp';
+  return null;
+}
+
+function formatBytes(bytes) {
+  if (!bytes) return '0 KB';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Decode, downscale and re-encode the chosen file, keeping its format. */
+function prepareImage(file, format) {
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file);
     const image = new Image();
+
     image.onload = () => {
       try {
-        const scale = Math.min(1, maxDimension / Math.max(image.width, image.height));
+        const width = image.naturalWidth || image.width;
+        const height = image.naturalHeight || image.height;
+        if (!width || !height) throw new Error('That image appears to be empty.');
+
+        const scale = Math.min(1, MAX_DIMENSION / Math.max(width, height));
         const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(image.width * scale));
-        canvas.height = Math.max(1, Math.round(image.height * scale));
+        canvas.width = Math.max(1, Math.round(width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
+
         const context = canvas.getContext('2d');
+        if (!context) throw new Error('Your browser could not process that image.');
+
+        const spec = FORMATS[format];
+        // JPEG has no alpha channel; paint a dark backdrop so transparency does
+        // not turn into white blocks. PNG/WebP keep their alpha.
+        if (spec.encode === 'image/jpeg') {
+          context.fillStyle = '#0a0a18';
+          context.fillRect(0, 0, canvas.width, canvas.height);
+        }
         context.drawImage(image, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.85));
+
+        const dataUrl = spec.quality
+          ? canvas.toDataURL(spec.encode, spec.quality)
+          : canvas.toDataURL(spec.encode);
+
+        resolve({
+          dataUrl,
+          name: file.name || `upload.${spec.label.toLowerCase()}`,
+          size: file.size,
+          width,
+          height,
+          format: spec.label,
+          encodedBytes: Math.round((dataUrl.length * 3) / 4),
+        });
       } catch (error) {
         reject(error);
       } finally {
         URL.revokeObjectURL(objectUrl);
       }
     };
+
     image.onerror = () => {
       URL.revokeObjectURL(objectUrl);
-      reject(new Error('That image could not be read. Try a different file.'));
+      reject(new Error('That file could not be read as an image. Try another JPG, PNG or WebP.'));
     };
+
     image.src = objectUrl;
   });
 }
@@ -70,24 +133,30 @@ export default function Generator({ variant = 'hero', onCreated }) {
   const { notify } = useToast();
   const navigate = useNavigate();
   const fileInputRef = useRef(null);
+  const promptRef = useRef(null);
+  const modelGroupRef = useRef(null);
   const restoredDraft = useRef(false);
 
   const models = catalog?.models ?? [];
-  const durations = catalog?.durations ?? [4, 6, 8, 10, 12];
+  const durations = catalog?.durations ?? [5, 10];
   const aspectRatios = catalog?.aspectRatios ?? ['16:9', '9:16', '1:1'];
   const videoIntegration = catalog?.integrations?.video;
 
   const [image, setImage] = useState(null);
   const [prompt, setPrompt] = useState('');
   const [modelId, setModelId] = useState('');
-  const [duration, setDuration] = useState(6);
+  const [duration, setDuration] = useState(durations[0]);
   const [aspect, setAspect] = useState('16:9');
   const [dragging, setDragging] = useState(false);
+  const [reading, setReading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [errors, setErrors] = useState({});
   const [error, setError] = useState('');
   const [result, setResult] = useState(null);
 
   const selectedModel = models.find((model) => model.id === modelId) || models[0] || null;
+  const promptLength = prompt.trim().length;
+  const promptTooShort = promptLength > 0 && promptLength < MIN_PROMPT;
 
   useEffect(() => {
     if (!modelId && models.length > 0) setModelId(models[0].id);
@@ -113,26 +182,41 @@ export default function Generator({ variant = 'hero', onCreated }) {
 
   function selectModel(model) {
     setModelId(model.id);
+    setErrors((current) => ({ ...current, model: undefined }));
     if (duration > model.maxDuration) setDuration(model.maxDuration);
   }
 
   async function acceptFile(file) {
     setError('');
     if (!file) return;
-    if (!/^image\/(png|jpeg|jpg|webp)$/.test(file.type)) {
-      setError('Please choose a PNG, JPG or WebP image.');
+
+    const format = resolveFormat(file);
+    if (!format) {
+      setErrors((current) => ({
+        ...current,
+        image: 'Unsupported file. Please choose a JPG, PNG or WebP image.',
+      }));
       return;
     }
     if (file.size > MAX_UPLOAD_BYTES) {
-      setError('That image is over 12 MB. Please choose a smaller file.');
+      setErrors((current) => ({
+        ...current,
+        image: `That image is ${formatBytes(file.size)}. Please choose a file under 12 MB.`,
+      }));
       return;
     }
+
+    setReading(true);
     try {
-      const dataUrl = await readFileAsImage(file);
-      setImage({ dataUrl, name: file.name });
+      const prepared = await prepareImage(file, format);
+      setImage(prepared);
+      setErrors((current) => ({ ...current, image: undefined }));
       setResult(null);
+      notify(`${prepared.format} image ready · ${prepared.width}×${prepared.height}`, 'success');
     } catch (uploadError) {
-      setError(uploadError.message);
+      setErrors((current) => ({ ...current, image: uploadError.message }));
+    } finally {
+      setReading(false);
     }
   }
 
@@ -147,29 +231,45 @@ export default function Generator({ variant = 'hero', onCreated }) {
     acceptFile(event.dataTransfer.files?.[0]);
   }
 
+  function removeImage() {
+    setImage(null);
+    setResult(null);
+    setErrors((current) => ({ ...current, image: undefined }));
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  }
+
   function reset() {
     setImage(null);
     setPrompt('');
     setResult(null);
     setError('');
-    setDuration(6);
+    setErrors({});
+    setDuration(durations[0]);
     setAspect('16:9');
+  }
+
+  function validate() {
+    const next = {};
+    if (!image) next.image = 'Add a JPG, PNG or WebP image before generating.';
+    if (!prompt.trim()) next.prompt = 'Describe the motion you want in your video.';
+    else if (prompt.trim().length < MIN_PROMPT)
+      next.prompt = `Add a little more detail — at least ${MIN_PROMPT} characters.`;
+    if (!selectedModel) next.model = 'Choose an AI model to continue.';
+    return next;
   }
 
   async function handleSubmit(event) {
     event.preventDefault();
     setError('');
 
-    if (!image) {
-      setError('Upload a source image to continue.');
-      return;
-    }
-    if (prompt.trim().length < 8) {
-      setError('Describe the video you want in at least 8 characters.');
-      return;
-    }
-    if (!selectedModel) {
-      setError('Choose an AI model to continue.');
+    const nextErrors = validate();
+    setErrors(nextErrors);
+
+    if (nextErrors.image || nextErrors.prompt || nextErrors.model) {
+      setError('Check the highlighted fields before generating.');
+      if (nextErrors.image) fileInputRef.current?.click();
+      else if (nextErrors.prompt) promptRef.current?.focus();
+      else modelGroupRef.current?.focus();
       return;
     }
 
@@ -190,7 +290,7 @@ export default function Generator({ variant = 'hero', onCreated }) {
     setBusy(true);
     try {
       const data = await api.createGeneration({
-        prompt,
+        prompt: prompt.trim(),
         modelId,
         durationSeconds: duration,
         aspectRatio: aspect,
@@ -213,7 +313,7 @@ export default function Generator({ variant = 'hero', onCreated }) {
 
   return (
     <section className={`generator generator-${variant}`} aria-label="AI video generator">
-      <form className="generator-form" onSubmit={handleSubmit}>
+      <form className="generator-form" onSubmit={handleSubmit} noValidate>
         <div className="gen-head">
           <div>
             <span className="eyebrow">Image to video</span>
@@ -222,18 +322,27 @@ export default function Generator({ variant = 'hero', onCreated }) {
           <span className="gen-steps">4 steps</span>
         </div>
 
-        <div className="field">
+        {/* 1 — source image */}
+        <div className={`field ${errors.image ? 'field-invalid' : ''}`}>
           <div className="field-label-row">
             <label htmlFor="source-image">1. Source image</label>
-            <span className="field-hint">PNG, JPG or WebP · up to 12 MB</span>
+            <span className="field-hint">JPG, PNG or WebP · up to 12 MB</span>
           </div>
 
           {image ? (
             <div className="upload-preview">
-              <img src={image.dataUrl} alt="Selected source" />
+              <div className="upload-thumb">
+                <img src={image.dataUrl} alt={`Preview of ${image.name}`} />
+                <span className="upload-format">{image.format}</span>
+              </div>
               <div className="upload-preview-meta">
-                <strong>{image.name}</strong>
-                <span>Optimised for upload</span>
+                <strong title={image.name}>{image.name}</strong>
+                <span>
+                  {image.width} × {image.height} px · {formatBytes(image.size)} · ready to upload
+                </span>
+                <span className="upload-ok">
+                  <CheckIcon width={12} height={12} /> Image attached
+                </span>
               </div>
               <div className="upload-preview-actions">
                 <button
@@ -241,25 +350,20 @@ export default function Generator({ variant = 'hero', onCreated }) {
                   className="btn btn-ghost btn-sm"
                   onClick={() => fileInputRef.current?.click()}
                 >
-                  Replace
+                  <UploadIcon width={14} height={14} /> Replace
                 </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => {
-                    setImage(null);
-                    setResult(null);
-                  }}
-                >
+                <button type="button" className="btn btn-ghost btn-sm btn-danger-ghost" onClick={removeImage}>
                   Remove
                 </button>
               </div>
             </div>
           ) : (
             <div
-              className={`dropzone ${dragging ? 'is-dragging' : ''}`}
+              className={`dropzone ${dragging ? 'is-dragging' : ''} ${reading ? 'is-reading' : ''}`}
               role="button"
               tabIndex={0}
+              aria-label="Upload a source image"
+              aria-describedby={errors.image ? 'source-image-error' : undefined}
               onClick={() => fileInputRef.current?.click()}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' || event.key === ' ') {
@@ -275,12 +379,18 @@ export default function Generator({ variant = 'hero', onCreated }) {
               onDrop={onDrop}
             >
               <span className="dropzone-icon">
-                <UploadIcon width={22} height={22} />
+                {reading ? <span className="spinner" /> : <UploadIcon width={22} height={22} />}
               </span>
               <p>
-                <strong>Drag an image here</strong> or click to browse
+                <strong>{reading ? 'Reading your image…' : 'Drag an image here'}</strong>
+                {!reading && ' or click to browse'}
               </p>
               <span className="field-hint">A clear photo of a person, product or scene works best</span>
+              <span className="dropzone-formats">
+                <em>JPG</em>
+                <em>PNG</em>
+                <em>WEBP</em>
+              </span>
             </div>
           )}
 
@@ -288,72 +398,136 @@ export default function Generator({ variant = 'hero', onCreated }) {
             ref={fileInputRef}
             id="source-image"
             type="file"
-            accept="image/png,image/jpeg,image/webp"
+            accept="image/jpeg,image/jpg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
             className="sr-only"
             onChange={onFileChange}
           />
+
+          {errors.image && (
+            <p className="field-error" id="source-image-error" role="alert">
+              <AlertIcon width={14} height={14} /> {errors.image}
+            </p>
+          )}
         </div>
 
-        <div className="field">
+        {/* 2 — prompt */}
+        <div className={`field ${errors.prompt ? 'field-invalid' : ''}`}>
           <div className="field-label-row">
             <label htmlFor="prompt">2. Describe the motion</label>
-            <span className="field-hint">{prompt.length}/1200</span>
+            <span className={`field-hint ${promptTooShort ? 'is-warn' : ''}`}>
+              {prompt.length}/{MAX_PROMPT}
+            </span>
           </div>
           <textarea
             id="prompt"
+            ref={promptRef}
             className="input textarea"
             rows={3}
-            maxLength={1200}
+            maxLength={MAX_PROMPT}
             placeholder="Slow dolly-in on the subject as confetti falls, warm studio lighting, shallow depth of field…"
             value={prompt}
-            onChange={(event) => setPrompt(event.target.value)}
+            aria-invalid={Boolean(errors.prompt)}
+            aria-describedby={errors.prompt ? 'prompt-error' : 'prompt-hint'}
+            onChange={(event) => {
+              setPrompt(event.target.value);
+              setErrors((current) => ({ ...current, prompt: undefined }));
+            }}
           />
+          <div className="prompt-tools">
+            <span className="field-hint" id="prompt-hint">
+              {prompt.trim()
+                ? `${promptLength} characters · camera move, lighting and mood work best`
+                : 'Tip: name the camera move, lighting and mood.'}
+            </span>
+            {prompt && (
+              <button
+                type="button"
+                className="link-inline link-button"
+                onClick={() => {
+                  setPrompt('');
+                  promptRef.current?.focus();
+                }}
+              >
+                Clear
+              </button>
+            )}
+          </div>
           <div className="chip-row chip-row-wrap">
             {PROMPT_IDEAS.map((idea) => (
               <button
                 key={idea.label}
                 type="button"
                 className="chip chip-soft"
-                onClick={() => setPrompt(idea.text)}
+                onClick={() => {
+                  setPrompt(idea.text);
+                  setErrors((current) => ({ ...current, prompt: undefined }));
+                }}
               >
                 {idea.label}
               </button>
             ))}
           </div>
+          {errors.prompt && (
+            <p className="field-error" id="prompt-error" role="alert">
+              <AlertIcon width={14} height={14} /> {errors.prompt}
+            </p>
+          )}
         </div>
 
-        <div className="field">
+        {/* 3 — model */}
+        <div className={`field ${errors.model ? 'field-invalid' : ''}`}>
           <div className="field-label-row">
-            <span className="label-text">3. AI model</span>
+            <span className="label-text" id="model-label">
+              3. AI model
+            </span>
             <span className="field-hint">
               {selectedModel
-                ? `${formatNaira(selectedModel.nairaPerSecond * 100, { decimals: 0 })}/sec`
-                : 'Loading models…'}
+                ? `Selected: ${selectedModel.name}`
+                : models.length
+                  ? 'Choose a model'
+                  : 'Loading models…'}
             </span>
           </div>
-          <div className="model-grid" role="group" aria-label="AI model">
+          <div
+            className="model-grid"
+            role="radiogroup"
+            aria-labelledby="model-label"
+            aria-describedby={errors.model ? 'model-error' : undefined}
+            ref={modelGroupRef}
+            tabIndex={-1}
+          >
             {models.map((model) => {
               const selected = selectedModel?.id === model.id;
               return (
                 <button
                   type="button"
                   key={model.id}
+                  role="radio"
+                  aria-checked={selected}
+                  aria-label={`${model.name} by ${model.vendor}, ${model.badge}, ${formatNaira(
+                    model.nairaPerSecond * 100,
+                    { decimals: 0 },
+                  )} per second, up to ${model.maxDuration} seconds`}
                   className={`model-card ${selected ? 'is-selected' : ''}`}
                   onClick={() => selectModel(model)}
-                  aria-pressed={selected}
                 >
                   <span className="model-card-top">
                     <strong>{model.name}</strong>
-                    {selected && (
-                      <span className="model-check">
-                        <CheckIcon width={11} height={11} />
-                      </span>
-                    )}
+                    <span className={`model-check ${selected ? 'is-on' : ''}`}>
+                      {selected ? <CheckIcon width={11} height={11} /> : null}
+                    </span>
                   </span>
-                  <span className="model-vendor">{model.vendor}</span>
-                  <span className="model-price">
-                    {formatNaira(model.nairaPerSecond * 100, { decimals: 0 })}
-                    <em>/sec</em>
+                  <span className="model-vendor">
+                    {model.vendor}
+                    <em className="model-badge">{model.badge}</em>
+                  </span>
+                  <span className="model-tagline">{model.tagline}</span>
+                  <span className="model-meta">
+                    <span className="model-price">
+                      {formatNaira(model.nairaPerSecond * 100, { decimals: 0 })}
+                      <em>/sec</em>
+                    </span>
+                    <span className="model-limit">up to {model.maxDuration}s</span>
                   </span>
                 </button>
               );
@@ -362,29 +536,39 @@ export default function Generator({ variant = 'hero', onCreated }) {
               <p className="field-hint">Model catalogue is loading. Check your connection.</p>
             )}
           </div>
+          {errors.model && (
+            <p className="field-error" id="model-error" role="alert">
+              <AlertIcon width={14} height={14} /> {errors.model}
+            </p>
+          )}
         </div>
 
+        {/* 4 — duration + aspect */}
         <div className="field-row">
           <div className="field">
-            <span className="label-text">4. Duration</span>
-            <div className="chip-row" role="group" aria-label="Video duration">
+            <span className="label-text" id="duration-label">
+              4. Duration
+            </span>
+            <div className="duration-row" role="radiogroup" aria-labelledby="duration-label">
               {durations.map((option) => {
                 const disabled = selectedModel ? option > selectedModel.maxDuration : false;
                 return (
                   <button
                     key={option}
                     type="button"
-                    className={`chip ${duration === option ? 'is-active' : ''}`}
+                    role="radio"
+                    aria-checked={duration === option}
+                    className={`duration-option ${duration === option ? 'is-active' : ''}`}
                     disabled={disabled}
-                    aria-pressed={duration === option}
                     title={
                       disabled && selectedModel
                         ? `${selectedModel.name} supports up to ${selectedModel.maxDuration}s`
-                        : undefined
+                        : `${option} second video`
                     }
                     onClick={() => setDuration(option)}
                   >
-                    {option}s
+                    <strong>{option} seconds</strong>
+                    <em>{option === 5 ? 'Quick draft' : 'Full scene'}</em>
                   </button>
                 );
               })}
