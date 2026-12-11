@@ -8,7 +8,8 @@
 
 export const CURRENCY = 'NGN';
 
-export const DURATIONS = [4, 6, 8, 10, 12];
+/* The studio offers two clear durations; every model below supports both. */
+export const DURATIONS = [5, 10];
 
 export const ASPECT_RATIOS = ['16:9', '9:16', '1:1'];
 
@@ -20,14 +21,14 @@ export const MODELS = [
     tagline: 'Cinematic motion with rich detail and camera direction.',
     badge: 'Cinematic',
     nairaPerSecond: 420,
-    maxDuration: 8,
+    maxDuration: 10,
   },
   {
     id: 'kling-2-1',
     name: 'Kling 2.1',
     vendor: 'Kuaishou',
     tagline: 'Excellent for portraits, products and subtle movement.',
-    badge: 'Popular',
+    badge: 'Most popular',
     nairaPerSecond: 260,
     maxDuration: 10,
   },
