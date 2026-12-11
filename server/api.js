@@ -1,0 +1,474 @@
+import express from 'express';
+import crypto from 'node:crypto';
+import { mutate, pruneExpired, readDb } from './store.js';
+import {
+  createSessionToken,
+  hashPassword,
+  publicUser,
+  sha256,
+  verifyPassword,
+} from './auth.js';
+import {
+  ASPECT_RATIOS,
+  CURRENCY,
+  DURATIONS,
+  MODELS,
+  estimateCostKobo,
+  getModel,
+} from './models.js';
+import { PaymentNotConnectedError, initiateTopUp, paymentStatus } from './services/payments.js';
+import { submitVideoJob, videoProviderStatus } from './services/videoProviders.js';
+
+export const api = express.Router();
+
+const SESSION_COOKIE = 'sav_session';
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_IMAGE_CHARS = 6_000_000;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+/* ------------------------------------------------------------------ */
+/* helpers                                                            */
+/* ------------------------------------------------------------------ */
+
+function parseCookies(header = '') {
+  const jar = {};
+  for (const chunk of header.split(';')) {
+    const index = chunk.indexOf('=');
+    if (index === -1) continue;
+    const key = chunk.slice(0, index).trim();
+    if (!key) continue;
+    try {
+      jar[key] = decodeURIComponent(chunk.slice(index + 1).trim());
+    } catch {
+      jar[key] = chunk.slice(index + 1).trim();
+    }
+  }
+  return jar;
+}
+
+function isSecure(req) {
+  return req.secure || req.headers['x-forwarded-proto'] === 'https';
+}
+
+function setSessionCookie(req, res, token) {
+  res.cookie(SESSION_COOKIE, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isSecure(req),
+    path: '/',
+    maxAge: SESSION_TTL_MS,
+  });
+}
+
+function clearSessionCookie(req, res) {
+  res.clearCookie(SESSION_COOKIE, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isSecure(req),
+    path: '/',
+  });
+}
+
+async function sessionUser(req) {
+  const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+  if (!token) return null;
+  const db = await readDb();
+  const tokenHash = sha256(token);
+  const session = db.sessions.find(
+    (entry) => entry.tokenHash === tokenHash && entry.expiresAt > Date.now(),
+  );
+  if (!session) return null;
+  return db.users.find((user) => user.id === session.userId) || null;
+}
+
+async function requireAuth(req, res, next) {
+  try {
+    const user = await sessionUser(req);
+    if (!user) {
+      return res.status(401).json({
+        error: 'unauthorized',
+        message: 'Please sign in to continue.',
+      });
+    }
+    req.user = user;
+    next();
+  } catch (error) {
+    next(error);
+  }
+}
+
+const authAttempts = new Map();
+function authLimiter(req, res, next) {
+  const key = req.ip || 'unknown';
+  const now = Date.now();
+  const entry = authAttempts.get(key);
+  if (!entry || entry.resetAt < now) {
+    authAttempts.set(key, { count: 1, resetAt: now + 10 * 60 * 1000 });
+    return next();
+  }
+  entry.count += 1;
+  if (entry.count > 40) {
+    return res.status(429).json({
+      error: 'rate_limited',
+      message: 'Too many attempts. Please wait a few minutes and try again.',
+    });
+  }
+  return next();
+}
+
+function publicGeneration(generation) {
+  return {
+    id: generation.id,
+    prompt: generation.prompt,
+    modelId: generation.modelId,
+    modelName: generation.modelName,
+    durationSeconds: generation.durationSeconds,
+    aspectRatio: generation.aspectRatio,
+    status: generation.status,
+    estimatedCostKobo: generation.estimatedCostKobo,
+    createdAt: generation.createdAt,
+    imageName: generation.imageName || null,
+    thumbnail: generation.imageDataUrl,
+    videoUrl: generation.videoUrl || null,
+    message: generation.message || null,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* platform status                                                    */
+/* ------------------------------------------------------------------ */
+
+api.get('/health', (req, res) => {
+  res.json({ status: 'ok', service: 'store-ai-video', uptimeSeconds: Math.round(process.uptime()) });
+});
+
+api.get('/catalog', (req, res) => {
+  res.json({
+    currency: CURRENCY,
+    models: MODELS,
+    durations: DURATIONS,
+    aspectRatios: ASPECT_RATIOS,
+    integrations: {
+      video: videoProviderStatus(),
+      payments: paymentStatus(),
+    },
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* auth                                                               */
+/* ------------------------------------------------------------------ */
+
+api.get('/auth/me', async (req, res, next) => {
+  try {
+    const user = await sessionUser(req);
+    res.json({ user: user ? publicUser(user) : null });
+  } catch (error) {
+    next(error);
+  }
+});
+
+api.post('/auth/register', authLimiter, async (req, res, next) => {
+  try {
+    const name = String(req.body?.name || '').trim();
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+
+    if (name.length < 2 || name.length > 60) {
+      return res.status(400).json({
+        error: 'invalid_name',
+        message: 'Enter your full name (2–60 characters).',
+      });
+    }
+    if (!EMAIL_PATTERN.test(email) || email.length > 160) {
+      return res.status(400).json({
+        error: 'invalid_email',
+        message: 'Enter a valid email address.',
+      });
+    }
+    if (password.length < 8) {
+      return res.status(400).json({
+        error: 'weak_password',
+        message: 'Use a password with at least 8 characters.',
+      });
+    }
+    if (password.length > 200) {
+      return res.status(400).json({ error: 'invalid_password', message: 'That password is too long.' });
+    }
+
+    const db = await readDb();
+    if (db.users.some((user) => user.email === email)) {
+      return res.status(409).json({
+        error: 'email_taken',
+        message: 'An account with this email already exists. Try signing in instead.',
+      });
+    }
+
+    const user = {
+      id: crypto.randomUUID(),
+      name,
+      email,
+      passwordHash: hashPassword(password),
+      walletBalanceKobo: 0,
+      createdAt: new Date().toISOString(),
+    };
+    const token = createSessionToken();
+
+    await mutate((store) => {
+      store.users.push(user);
+      pruneExpired(store);
+      store.sessions.push({
+        tokenHash: sha256(token),
+        userId: user.id,
+        createdAt: Date.now(),
+        expiresAt: Date.now() + SESSION_TTL_MS,
+      });
+    });
+
+    setSessionCookie(req, res, token);
+    res.status(201).json({ user: publicUser(user) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+api.post('/auth/login', authLimiter, async (req, res, next) => {
+  try {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    const db = await readDb();
+    const user = db.users.find((entry) => entry.email === email);
+
+    if (!user || !verifyPassword(password, user.passwordHash)) {
+      return res.status(401).json({
+        error: 'invalid_credentials',
+        message: 'Email or password is incorrect.',
+      });
+    }
+
+    const token = createSessionToken();
+    await mutate((store) => {
+      pruneExpired(store);
+      store.sessions.push({
+        tokenHash: sha256(token),
+        userId: user.id,
+        createdAt: Date.now(),
+        expiresAt: Date.now() + SESSION_TTL_MS,
+      });
+    });
+
+    setSessionCookie(req, res, token);
+    res.json({ user: publicUser(user) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+api.post('/auth/logout', async (req, res, next) => {
+  try {
+    const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+    if (token) {
+      const tokenHash = sha256(token);
+      await mutate((store) => {
+        store.sessions = store.sessions.filter((session) => session.tokenHash !== tokenHash);
+      });
+    }
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* generations                                                        */
+/* ------------------------------------------------------------------ */
+
+api.get('/generations', requireAuth, async (req, res, next) => {
+  try {
+    const db = await readDb();
+    const items = db.generations
+      .filter((generation) => generation.userId === req.user.id)
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+      .slice(0, 100)
+      .map(publicGeneration);
+
+    res.json({
+      generations: items,
+      integration: videoProviderStatus(),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+api.post('/generations', requireAuth, async (req, res, next) => {
+  try {
+    const prompt = String(req.body?.prompt || '').trim();
+    const model = getModel(String(req.body?.modelId || ''));
+    const durationSeconds = Number(req.body?.durationSeconds);
+    const aspectRatio = ASPECT_RATIOS.includes(req.body?.aspectRatio)
+      ? req.body.aspectRatio
+      : ASPECT_RATIOS[0];
+    const imageDataUrl = String(req.body?.imageDataUrl || '');
+    const imageName = String(req.body?.imageName || 'source-image').slice(0, 120);
+
+    if (prompt.length < 8) {
+      return res.status(400).json({
+        error: 'prompt_too_short',
+        message: 'Describe the video you want in at least 8 characters.',
+      });
+    }
+    if (prompt.length > 1200) {
+      return res.status(400).json({
+        error: 'prompt_too_long',
+        message: 'Keep the prompt under 1,200 characters.',
+      });
+    }
+    if (!model) {
+      return res.status(400).json({ error: 'invalid_model', message: 'Choose a supported AI model.' });
+    }
+    if (!DURATIONS.includes(durationSeconds) || durationSeconds > model.maxDuration) {
+      return res.status(400).json({
+        error: 'invalid_duration',
+        message: `Choose a duration between 4 and ${model.maxDuration} seconds for ${model.name}.`,
+      });
+    }
+    if (!/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(imageDataUrl)) {
+      return res.status(400).json({
+        error: 'invalid_image',
+        message: 'Upload a PNG, JPG or WebP image to continue.',
+      });
+    }
+    if (imageDataUrl.length > MAX_IMAGE_CHARS) {
+      return res.status(413).json({
+        error: 'image_too_large',
+        message: 'That image is too large. Please use an image under 4 MB.',
+      });
+    }
+
+    const generation = {
+      id: crypto.randomUUID(),
+      userId: req.user.id,
+      prompt,
+      modelId: model.id,
+      modelName: model.name,
+      durationSeconds,
+      aspectRatio,
+      imageName,
+      imageDataUrl,
+      status: 'awaiting_provider',
+      estimatedCostKobo: estimateCostKobo(model, durationSeconds),
+      videoUrl: null,
+      providerJobId: null,
+      message:
+        'Saved. Video rendering is not connected to an AI provider yet, so no video was generated and nothing was charged.',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    // The provider boundary is real: when a provider is configured this call is
+    // where the job would be submitted. Until then it reports not-connected.
+    try {
+      const job = await submitVideoJob({
+        generation,
+        apiKey: process.env.AI_VIDEO_API_KEY,
+        provider: process.env.AI_VIDEO_PROVIDER,
+      });
+      generation.status = 'queued';
+      generation.providerJobId = job?.id || null;
+      generation.message = 'Job submitted to the video provider.';
+    } catch (error) {
+      generation.status = 'awaiting_provider';
+      generation.message =
+        error?.message ||
+        'Video rendering is not connected yet. Your job was saved with no charge.';
+    }
+
+    await mutate((store) => {
+      store.generations.unshift(generation);
+    });
+
+    res.status(202).json({
+      generation: publicGeneration(generation),
+      integration: videoProviderStatus(),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+api.get('/generations/:id/download', requireAuth, async (req, res, next) => {
+  try {
+    const db = await readDb();
+    const generation = db.generations.find(
+      (entry) => entry.id === req.params.id && entry.userId === req.user.id,
+    );
+    if (!generation) {
+      return res.status(404).json({ error: 'not_found', message: 'That video job was not found.' });
+    }
+    if (!generation.videoUrl) {
+      return res.status(409).json({
+        error: 'no_video_file',
+        message:
+          'There is no video file to download yet — video generation is not connected to a provider.',
+      });
+    }
+    return res.redirect(generation.videoUrl);
+  } catch (error) {
+    next(error);
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* wallet                                                             */
+/* ------------------------------------------------------------------ */
+
+api.get('/wallet', requireAuth, async (req, res, next) => {
+  try {
+    const db = await readDb();
+    const user = db.users.find((entry) => entry.id === req.user.id);
+    const transactions = db.transactions
+      .filter((entry) => entry.userId === req.user.id)
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+      .slice(0, 50);
+
+    res.json({
+      balanceKobo: user?.walletBalanceKobo ?? 0,
+      currency: CURRENCY,
+      payments: paymentStatus(),
+      transactions,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+api.post('/wallet/topup', requireAuth, async (req, res, next) => {
+  try {
+    const amountKobo = Math.round(Number(req.body?.amountKobo));
+    if (!Number.isFinite(amountKobo) || amountKobo < 100_000 || amountKobo > 50_000_000) {
+      return res.status(400).json({
+        error: 'invalid_amount',
+        message: 'Choose an amount between ₦1,000 and ₦500,000.',
+      });
+    }
+
+    const topUp = await initiateTopUp({
+      amountKobo,
+      userId: req.user.id,
+      email: req.user.email,
+    });
+
+    res.status(201).json({ topUp });
+  } catch (error) {
+    if (error instanceof PaymentNotConnectedError) {
+      return res.status(503).json({
+        error: error.code,
+        message: error.message,
+        payments: paymentStatus(),
+      });
+    }
+    next(error);
+  }
+});
