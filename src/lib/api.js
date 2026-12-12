@@ -42,6 +42,7 @@ export const api = {
     request('/auth/register', { method: 'POST', body: { name, email, password } }),
   logout: () => request('/auth/logout', { method: 'POST' }),
   generations: () => request('/generations'),
+  generation: (id) => request(`/generations/${id}`),
   createGeneration: (payload) => request('/generations', { method: 'POST', body: payload }),
   wallet: () => request('/wallet'),
   topUp: (amountKobo) => request('/wallet/topup', { method: 'POST', body: { amountKobo } }),

@@ -82,6 +82,8 @@ export default function Generator({ variant = 'hero', onCreated }) {
   const [errors, setErrors] = useState({});
   const [error, setError] = useState('');
   const [result, setResult] = useState(null);
+  const pollTimer = useRef(null);
+  const pollCount = useRef(0);
 
   const selectedModel = models.find((model) => model.id === modelId) || models[0] || null;
   const promptLength = prompt.trim().length;
@@ -108,6 +110,14 @@ export default function Generator({ variant = 'hero', onCreated }) {
       /* ignore malformed drafts */
     }
   }, []);
+
+  /* Polling stops on its own once the job is finished, failed or unattended. */
+  useEffect(
+    () => () => {
+      if (pollTimer.current) clearTimeout(pollTimer.current);
+    },
+    [],
+  );
 
   function selectModel(model) {
     setModelId(model.id);
@@ -186,6 +196,8 @@ export default function Generator({ variant = 'hero', onCreated }) {
   }
 
   function reset() {
+    if (pollTimer.current) clearTimeout(pollTimer.current);
+    pollCount.current = 0;
     setImage(null);
     setPrompt('');
     setResult(null);
@@ -245,7 +257,14 @@ export default function Generator({ variant = 'hero', onCreated }) {
         imageName: image.name,
       });
       setResult(data);
-      notify('Job saved to your dashboard', 'success');
+      pollCount.current = 0;
+      schedulePoll(data.generation);
+      notify(
+        data.generation?.status === 'queued'
+          ? 'Job submitted to Runway Dev'
+          : 'Job saved to your dashboard',
+        'success',
+      );
       if (typeof onCreated === 'function') onCreated(data.generation);
     } catch (submitError) {
       setError(submitError.message);
@@ -255,6 +274,10 @@ export default function Generator({ variant = 'hero', onCreated }) {
   }
 
   const estimateKobo = selectedModel ? selectedModel.nairaPerSecond * duration * 100 : 0;
+  const job = result?.generation || null;
+  const jobIsActive = job?.status === 'queued' || job?.status === 'processing';
+  const jobIsComplete = job?.status === 'completed' && Boolean(job?.videoUrl);
+  const providerLabel = result?.integration?.name || videoIntegration?.name || 'Runway Dev';
   const previewAspect = aspect.replace(':', ' / ');
   const previewImage = result?.generation?.thumbnail || image?.dataUrl;
 
@@ -600,7 +623,8 @@ export default function Generator({ variant = 'hero', onCreated }) {
         <button type="submit" className="btn btn-primary btn-lg btn-block" disabled={busy}>
           {busy ? (
             <>
-              <span className="spinner" /> Saving job…
+              <span className="spinner" />{' '}
+              {videoIntegration?.connected ? 'Submitting to Runway…' : 'Saving job…'}
             </>
           ) : (
             <>
@@ -628,7 +652,16 @@ export default function Generator({ variant = 'hero', onCreated }) {
             </span>
           </div>
           <div className="preview-stage" style={{ aspectRatio: previewAspect }}>
-            {previewImage ? (
+            {job?.videoUrl ? (
+              <video
+                className="preview-video"
+                src={job.videoUrl}
+                poster={image?.dataUrl}
+                controls
+                playsInline
+                preload="metadata"
+              />
+            ) : previewImage ? (
               <img
                 src={previewImage}
                 alt={result ? 'Source frame for your video job' : 'Selected source image'}
@@ -660,16 +693,42 @@ export default function Generator({ variant = 'hero', onCreated }) {
 
         {result ? (
           <div className="result-card" aria-live="polite">
-            <div className="notice notice-warning">
-              <InfoIcon width={18} height={18} />
-              <div>
-                <strong>Video rendering is not connected yet</strong>
-                <p>
-                  {result.generation.message ||
-                    'Your job is saved as “awaiting provider”. No video was generated and nothing was charged.'}
-                </p>
+            {jobIsComplete ? (
+              <div className="notice notice-success">
+                <CheckIcon width={18} height={18} />
+                <div>
+                  <strong>Your clip is ready</strong>
+                  <p>{job.message}</p>
+                </div>
               </div>
-            </div>
+            ) : job?.status === 'failed' ? (
+              <div className="alert alert-danger">
+                <AlertIcon width={18} height={18} />
+                <span>{job.failure || job.message || 'The render failed.'}</span>
+              </div>
+            ) : jobIsActive ? (
+              <div className="notice notice-info">
+                <ClockIcon width={18} height={18} />
+                <div>
+                  <strong>Rendering with {providerLabel}</strong>
+                  <p>{job.message}</p>
+                  {typeof job.progress === 'number' && (
+                    <span className="field-hint">{Math.round(job.progress * 100)}% rendered</span>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="notice notice-warning">
+                <InfoIcon width={18} height={18} />
+                <div>
+                  <strong>No video was generated</strong>
+                  <p>
+                    {job?.message ||
+                      'Your job is saved as “awaiting provider”. No video was generated and nothing was charged.'}
+                  </p>
+                </div>
+              </div>
+            )}
             <dl className="result-meta">
               <div>
                 <dt>Job reference</dt>
