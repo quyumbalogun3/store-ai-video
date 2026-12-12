@@ -9,6 +9,7 @@ import {
   CheckIcon,
   ClockIcon,
   FilmIcon,
+  GalleryIcon,
   ImageIcon,
   InfoIcon,
   SparklesIcon,
