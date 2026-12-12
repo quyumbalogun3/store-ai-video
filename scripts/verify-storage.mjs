@@ -122,12 +122,18 @@ async function main() {
   console.log('\nSchema (migrations)');
   /* ---------------------------------------------------------------- */
   const schema = await fs.readFile(path.join(ROOT, 'server/db/migrations/0001_init.sql'), 'utf8');
-  const tables = ['profiles', 'sessions', 'media_files', 'generations', 'wallet_transactions'];
+  const tables = ['profiles', 'media_files', 'generations', 'wallet_transactions'];
   for (const table of tables) {
     check(`schema defines table ${table}`, schema.includes(`create table if not exists public.${table}`));
     check(`RLS enabled on ${table}`, new RegExp(`alter table public\\.${table} enable row level security`).test(schema));
     check(`ownership policy for ${table}`, new RegExp(`on public\\.${table}[\\s\\S]{0,600}auth\\.uid\\(\\)`).test(schema));
   }
+  check('schema defines table sessions', schema.includes('create table if not exists public.sessions'));
+  check('RLS enabled on sessions', /alter table public\.sessions enable row level security/.test(schema));
+  check(
+    'sessions are deny-all for clients (no anon/authenticated policy)',
+    !/on public\.sessions[\s\S]{0,400}to (anon|authenticated)/i.test(schema),
+  );
   check('sessions are not granted to clients', !/grant[^;]*on public\.sessions to (anon|authenticated)/i.test(schema));
   check('wallet balance is not client-writable', /revoke[^;]*wallet_balance_kobo/i.test(schema) || /grant[^;]*update[^;]*full_name/i.test(schema));
   check('migrations are idempotent (if not exists)', (schema.match(/create table if not exists/g) || []).length >= 6);
@@ -145,7 +151,7 @@ async function main() {
   try {
     const health = await api('/api/health');
     check('health responds', health.status === 200);
-    check('database adapter reports json fallback', health.json?.database?.mode === 'json', JSON.stringify(health.json?.database));
+    check('database adapter reports json fallback', health.json?.database?.mode === 'local-json', JSON.stringify(health.json?.database));
     check('fallback is labelled temporary', health.json?.database?.persistence === 'ephemeral');
     check('storage adapter reports local fallback', health.json?.storage?.mode === 'local');
     check('storage is private', health.json?.storage?.private === true);
