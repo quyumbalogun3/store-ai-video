@@ -248,15 +248,16 @@ export const MODEL_ROUTES = {
     providerModel: GOOGLE_VEO_MODEL_ID,
     providerLabel: 'Veo 3 Fast',
     /*
-     * Vertex AI renders Veo 3 Fast at 4, 6 or 8 seconds. The studio sells 5 and
-     * 10 seconds on this card, so it stays unavailable until that is settled —
-     * Google's newer veo-3.1 ids are a different version and are not swapped in.
+     * Vertex AI renders Veo 3 Fast at 4, 6 or 8 seconds. The approved studio
+     * option for this card is the 8-second length, which is the only one Google
+     * also serves at 1080p. 4 and 6 seconds are not offered. Google's newer
+     * veo-3.1 ids are a different version and are never swapped in.
      */
-    enabled: false,
-    durations: [4, 6, 8],
+    enabled: true,
+    durations: [8],
     available: ['veo-3.0-fast-generate-001', 'veo-3.0-generate-001', 'veo-3.1-fast-generate-001'],
     note:
-      'Google Vertex AI renders Veo 3 Fast at 4, 6 or 8 seconds, and this card sells 5 and 10 seconds. It stays unavailable until you approve an 8-second option for it; the newer veo-3.1 models are a different version and are not substituted automatically.',
+      'Google Vertex AI renders Veo 3 Fast at 4, 6 or 8 seconds; this card offers the approved 8-second option and 1080p output. The newer veo-3.1 models are a different version and are not substituted automatically.',
   },
   'kling-2-1': {
     providerId: 'kling',
@@ -282,13 +283,13 @@ export const MODEL_ROUTES = {
     providerLabel: 'Luma Ray 2',
     enabled: true,
     /*
-     * Ray 2 renders 5 or 9 seconds. The 10-second option on this card is
-     * refused rather than trimmed to 9.
+     * Ray 2 renders 5 or 9 seconds, and both approved lengths are offered on
+     * this card. Anything else is refused rather than trimmed.
      */
-    durations: [5],
+    durations: [5, 9],
     available: ['ray-2', 'ray-flash-2'],
     note:
-      'Luma Ray 2 renders 5 or 9 second clips, so the 10-second option is refused for this card instead of being trimmed. Luma also needs PUBLIC_BASE_URL so the uploaded frame can be hosted for it.',
+      'Luma Ray 2 renders 5 or 9 second clips, so this card offers both and refuses any other length instead of trimming it. Luma also needs PUBLIC_BASE_URL so the uploaded frame can be hosted for it.',
   },
   'seedance-1': {
     providerId: 'byteplus',

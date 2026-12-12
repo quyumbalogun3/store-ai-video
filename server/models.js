@@ -8,8 +8,20 @@
 
 export const CURRENCY = 'NGN';
 
-/* The studio offers two clear durations; every model below supports both. */
-export const DURATIONS = [5, 10];
+/*
+ * Duration options are per card and mirror exactly what that card's official
+ * provider renders, so the studio can never order a length the provider does
+ * not serve and never trims an order behind the customer's back:
+ *
+ *   Veo 3 Fast                  8 s        (Vertex AI serves 4, 6 or 8)
+ *   Luma Ray 2                  5 s, 9 s   (Ray 2 serves 5 or 9)
+ *   Kling 2.1, Runway Gen-4,
+ *   Seedance 1.0                5 s, 10 s
+ *
+ * DURATIONS is the union used only where a list of every possible length is
+ * needed (for example a fallback before the catalogue has loaded).
+ */
+export const DURATIONS = [5, 8, 9, 10];
 
 export const ASPECT_RATIOS = ['16:9', '9:16', '1:1'];
 
@@ -21,7 +33,8 @@ export const MODELS = [
     tagline: 'Cinematic motion with rich detail and camera direction.',
     badge: 'Cinematic',
     nairaPerSecond: 420,
-    maxDuration: 10,
+    durations: [8],
+    maxDuration: 8,
   },
   {
     id: 'kling-2-1',
@@ -30,6 +43,7 @@ export const MODELS = [
     tagline: 'Excellent for portraits, products and subtle movement.',
     badge: 'Most popular',
     nairaPerSecond: 260,
+    durations: [5, 10],
     maxDuration: 10,
   },
   {
@@ -39,6 +53,7 @@ export const MODELS = [
     tagline: 'Filmic grade with consistent subjects across shots.',
     badge: 'Filmic',
     nairaPerSecond: 330,
+    durations: [5, 10],
     maxDuration: 10,
   },
   {
@@ -48,7 +63,8 @@ export const MODELS = [
     tagline: 'Fast drafts and smooth, natural camera moves.',
     badge: 'Fast',
     nairaPerSecond: 210,
-    maxDuration: 10,
+    durations: [5, 9],
+    maxDuration: 9,
   },
   {
     id: 'seedance-1',
@@ -57,12 +73,32 @@ export const MODELS = [
     tagline: 'Budget-friendly clips built for social formats.',
     badge: 'Best value',
     nairaPerSecond: 150,
-    maxDuration: 12,
+    durations: [5, 10],
+    maxDuration: 10,
   },
 ];
 
 export function getModel(id) {
   return MODELS.find((model) => model.id === id) || null;
+}
+
+/** Durations the chosen card may order. Falls back to the union when unknown. */
+export function durationsFor(model) {
+  return Array.isArray(model?.durations) && model.durations.length > 0
+    ? model.durations
+    : DURATIONS;
+}
+
+export function supportsDuration(model, seconds) {
+  return durationsFor(model).includes(Number(seconds));
+}
+
+/** "8 seconds" / "5 or 9 seconds" / "5, 8 or 10 seconds" */
+export function formatDurations(list) {
+  const values = (list || []).map((value) => Number(value));
+  if (values.length === 0) return 'no durations';
+  if (values.length === 1) return `${values[0]} seconds`;
+  return `${values.slice(0, -1).join(', ')} or ${values[values.length - 1]} seconds`;
 }
 
 export function estimateCostKobo(model, durationSeconds) {
