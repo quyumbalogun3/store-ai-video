@@ -50,6 +50,7 @@ const STATUS_LABELS = {
   awaiting_provider: 'Awaiting provider',
   queued: 'Queued',
   rendering: 'Rendering',
+  processing: 'Rendering',
   completed: 'Ready',
   failed: 'Failed',
 };
@@ -61,6 +62,6 @@ export function statusLabel(status) {
 export function statusTone(status) {
   if (status === 'completed') return 'success';
   if (status === 'failed') return 'danger';
-  if (status === 'queued' || status === 'rendering') return 'info';
+  if (status === 'queued' || status === 'rendering' || status === 'processing') return 'info';
   return 'warning';
 }
