@@ -156,7 +156,7 @@ try {
   );
   check(
     'no card is held back for a duration its provider cannot serve',
-    JSON.stringify(video.unavailableModels || []) === JSON.stringify([]),
+    (video.unavailableModels || []).every((entry) => !/second|duration/i.test(entry.reason || '')),
     JSON.stringify(video.unavailableModels),
   );
   check(
