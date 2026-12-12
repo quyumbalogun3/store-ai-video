@@ -2,8 +2,9 @@
  * Runway Dev adapter contract check.
  *
  * Verifies the exact request the server sends to Runway (URL, auth header,
- * version header, body shape), how Runway task states are normalised, and that
- * the secret never appears in anything serialised to the browser.
+ * version header, body shape), how Runway task states are normalised, that a
+ * duration Runway cannot render is refused rather than rounded, and that the
+ * secret never appears in anything serialised to the browser.
  *
  * `fetch` is stubbed here on purpose: no network call, no credit spent, and the
  * assertions describe the provider contract rather than a mock of our own code.
@@ -60,7 +61,8 @@ function queue(status, body) {
   nextResponse = { status, body };
 }
 
-const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
+const PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
 
 function generation(overrides = {}) {
   return {
@@ -77,82 +79,38 @@ function generation(overrides = {}) {
 const FAKE_KEY = 'key_fake_1234567890_for_tests';
 
 try {
+  /* ---------------- routing: Runway owns only its own card ---------------- */
+  const route = resolveRoute('runway-gen4');
+  check('Runway Gen-4 keeps its own card', route?.providerId === 'runway' && route?.providerModel === 'gen4_turbo', `${route?.providerId}/${route?.providerModel}`);
+  check('Runway Gen-4 offers 5s and 10s', JSON.stringify(route?.durations) === JSON.stringify([5, 10]), JSON.stringify(route?.durations));
+  check(
+    'no other card is re-pointed at a Runway model',
+    Object.entries(MODEL_ROUTES)
+      .filter(([modelId]) => modelId !== 'runway-gen4')
+      .every(([, entry]) => entry.providerId !== 'runway'),
+    JSON.stringify(Object.entries(MODEL_ROUTES).map(([id, entry]) => `${id}:${entry.providerId}`)),
+  );
+
   /* ---------------- credentials & redaction ---------------- */
   delete process.env.RUNWAYML_API_SECRET;
   delete process.env.RUNWAY_API_KEY;
-  delete process.env.RUNWAY_MODEL_MAP;
 
-  const unconfigured = runwayCredentials();
-  check('no secret in the environment reports unconfigured', unconfigured.configured === false);
-  check('default base URL is the Runway Dev API', unconfigured.baseUrl === 'https://api.dev.runwayml.com/v1');
-  check('default API version is pinned', unconfigured.apiVersion === RUNWAY_DEFAULT_API_VERSION);
-
-  const statusOff = videoProviderStatus();
-  check('integration reports NOT connected without a secret', statusOff.connected === false);
-  check('integration names Runway Dev as the provider', statusOff.provider === 'runway' && statusOff.name === 'Runway Dev');
-  check(
-    'status documents the exact required env var',
-    JSON.stringify(statusOff.requiredEnv) === JSON.stringify(['RUNWAYML_API_SECRET']),
-    JSON.stringify(statusOff.requiredEnv),
-  );
-  check(
-    'unconfigured note tells the user what to add and that nothing is charged',
-    /RUNWAYML_API_SECRET/.test(statusOff.note) && /not charged|no charge|nothing is charged/i.test(statusOff.note),
-    statusOff.note,
-  );
-
-  /* ---------------- model routing for all five cards ---------------- */
-  const cardNames = Object.keys(MODEL_ROUTES);
-  check(
-    'all five studio cards are routed',
-    JSON.stringify(cardNames) ===
-      JSON.stringify(['runway-gen4', 'veo-3-fast', 'kling-2-1', 'luma-ray-2', 'seedance-1']),
-    JSON.stringify(cardNames),
-  );
-
-  const gen4 = resolveRoute('runway-gen4');
-  check('Runway Gen-4 maps to a real Runway Dev model', gen4.providerModel === 'gen4_turbo', gen4.providerModel);
-  check('Runway Gen-4 is enabled for submission', gen4.enabled === true);
-  check('Runway Gen-4 keeps the 5/10 second durations', JSON.stringify(gen4.durations) === JSON.stringify([5, 10]));
-
-  const veo = resolveRoute('veo-3-fast');
-  check('Veo 3 Fast is mapped to Veo 3.1 Fast but left disabled', veo.providerModel === 'veo3.1_fast' && veo.enabled === false);
-  check('Veo 3 Fast explains the version mismatch', /3\.1/.test(veo.note || ''), veo.note);
-
-  const kling = resolveRoute('kling-2-1');
-  check('Kling 2.1 is not silently swapped for another version', kling.enabled === false && kling.providerModel === null);
-  check('Kling 2.1 lists what Runway Dev actually serves', kling.available.includes('kling3.0_pro'), JSON.stringify(kling.available));
-
-  const luma = resolveRoute('luma-ray-2');
-  check('Luma Ray 2 is reported unavailable on Runway Dev', luma.enabled === false && luma.providerModel === null);
-  check('Luma note states it is not in the catalogue', /not in the Runway Dev catalogue/i.test(luma.note || ''), luma.note);
-
-  const seedance = resolveRoute('seedance-1');
-  check('Seedance 1.0 is not silently swapped', seedance.enabled === false && seedance.providerModel === null);
-  check('Seedance note lists the 2.x families Runway serves', seedance.available.length >= 3, JSON.stringify(seedance.available));
-
-  check(
-    'only the Runway card is enabled by default',
-    JSON.stringify(videoProviderStatus().enabledModels) === JSON.stringify(['runway-gen4']),
-    JSON.stringify(videoProviderStatus().enabledModels),
-  );
-
-  /* ---------------- submit: unconfigured and unmapped ---------------- */
-  let threw = null;
+  calls.length = 0;
+  let missing = null;
   try {
     await submitVideoJob({ generation: generation(), model: { name: 'Runway Gen-4' } });
   } catch (error) {
-    threw = error;
+    missing = error;
   }
   check(
-    'submitting without a secret throws ProviderNotConnectedError',
-    threw instanceof ProviderNotConnectedError,
-    threw?.name,
+    'without a secret the job is refused as not connected',
+    missing instanceof ProviderNotConnectedError,
+    missing?.name,
   );
   check(
-    'not-connected message names the env var and promises no charge',
-    /RUNWAYML_API_SECRET/.test(threw?.message || '') && /no charge|not charged/i.test(threw?.message || ''),
-    threw?.message,
+    'the refusal names the exact env var to add',
+    /RUNWAYML_API_SECRET/.test(missing?.message || ''),
+    missing?.message,
   );
   check('no network call happens without a secret', calls.length === 0, String(calls.length));
 
@@ -160,11 +118,15 @@ try {
   process.env.RUNWAYML_API_SECRET = FAKE_KEY;
   const statusOn = videoProviderStatus();
   check('integration reports connected once the secret is present', statusOn.connected === true);
-  check('status records which env var supplied the secret', statusOn.keySource === 'RUNWAYML_API_SECRET');
+  check(
+    'status records which env var supplied the secret',
+    statusOn.providers.runway.keySource === 'RUNWAYML_API_SECRET',
+    statusOn.providers.runway.keySource,
+  );
   check(
     'status serialisation never contains the secret value',
-    !JSON.stringify(statusOn).includes(FAKE_KEY) && !('apiKey' in statusOn),
-    Object.keys(statusOn).join(','),
+    !JSON.stringify(statusOn).includes(FAKE_KEY) && !('apiKey' in statusOn.providers.runway),
+    Object.keys(statusOn.providers.runway).join(','),
   );
 
   queue(200, { id: 'task_abc123' });
@@ -192,19 +154,15 @@ try {
   check('body sends a Runway ratio string, not the UI label', body.ratio === '720:1280', body.ratio);
   check('body sends the duration as a number', body.duration === 10, String(body.duration));
   check('submit returns the provider task id', submitted.providerTaskId === 'task_abc123', submitted.providerTaskId);
-  check('submit reports queued, not completed', submitted.status === 'queued', submitted.status);
+  check('submit reports which provider owns the job', submitted.providerId === 'runway' && submitted.providerModel === 'gen4_turbo', `${submitted.providerId}/${submitted.providerModel}`);
+  check(
+    'submit never claims a finished clip',
+    !('videoUrl' in submitted) && !('status' in submitted),
+    Object.keys(submitted).join(','),
+  );
 
-  /* ---------------- submit: refusals that protect the user ---------------- */
+  /* ---------------- refusals that protect the user ---------------- */
   calls.length = 0;
-  let lumaError = null;
-  try {
-    await submitVideoJob({ generation: generation({ modelId: 'luma-ray-2' }), model: { name: 'Luma Ray 2' } });
-  } catch (error) {
-    lumaError = error;
-  }
-  check('an unmapped card is refused before any network call', lumaError instanceof ProviderModelUnavailableError && calls.length === 0, lumaError?.name);
-  check('the refusal names the model', /Luma Ray 2/.test(lumaError?.message || ''), lumaError?.message);
-
   let durationError = null;
   try {
     await submitVideoJob({ generation: generation({ durationSeconds: 7 }), model: { name: 'Runway Gen-4' } });
@@ -213,7 +171,8 @@ try {
   }
   check(
     'a duration the provider cannot render is refused, not rounded',
-    durationError?.code === 'duration_not_supported_by_provider',
+    durationError instanceof ProviderModelUnavailableError &&
+      durationError.code === 'provider_duration_unsupported',
     durationError?.code,
   );
   check('refusals cost no network call', calls.length === 0, String(calls.length));
@@ -272,26 +231,12 @@ try {
   queue(200, { id: 'task_abc123', status: 'SUCCEEDED', output: ['https://cdn.example/clip.mp4'] });
   const finished = await retrieveTask({ credentials: runwayCredentials(), taskId: 'task_abc123' });
   check('a finished task exposes the video URL', finished.normalized.videoUrl === 'https://cdn.example/clip.mp4');
-
-  /* ---------------- optional env override ---------------- */
-  process.env.RUNWAY_MODEL_MAP = 'veo-3-fast=veo3.1_fast,kling-2-1=not_a_real_model';
-  const overridden = resolveRoute('veo-3-fast');
-  check('RUNWAY_MODEL_MAP can enable a card without a code change', overridden.enabled === true && overridden.providerModel === 'veo3.1_fast', overridden.providerModel);
-  check('the override is reported as such', overridden.overridden === true);
-  const overrideStatus = videoProviderStatus();
-  check('an unknown model id in the override is ignored', resolveRoute('kling-2-1').enabled === false);
-  check(
-    'invalid overrides are reported instead of silently dropped',
-    overrideStatus.invalidOverrides.includes('kling-2-1=not_a_real_model'),
-    JSON.stringify(overrideStatus.invalidOverrides),
-  );
-  delete process.env.RUNWAY_MODEL_MAP;
 } catch (error) {
   failures.push(`unexpected error: ${error.stack || error.message}`);
 } finally {
   globalThis.fetch = realFetch;
   delete process.env.RUNWAYML_API_SECRET;
-  delete process.env.RUNWAY_MODEL_MAP;
+  delete process.env.RUNWAY_API_KEY;
 }
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

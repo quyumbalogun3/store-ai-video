@@ -43,7 +43,14 @@ const server = spawn(process.execPath, ['server/index.js'], {
     /* Pin the integration off so the honesty checks below are deterministic. */
     RUNWAYML_API_SECRET: '',
     RUNWAY_API_KEY: '',
-    RUNWAY_MODEL_MAP: '',
+    GOOGLE_SERVICE_ACCOUNT_JSON: '',
+    GOOGLE_CLOUD_PROJECT: '',
+    GOOGLE_ACCESS_TOKEN: '',
+    KLING_ACCESS_KEY: '',
+    KLING_SECRET_KEY: '',
+    LUMA_API_KEY: '',
+    PUBLIC_BASE_URL: '',
+    ARK_API_KEY: '',
     AI_VIDEO_PROVIDER: '',
     AI_VIDEO_API_KEY: '',
   },
@@ -115,18 +122,36 @@ try {
     JSON.stringify(catalog.json?.integrations?.payments),
   );
 
-  /* ---------------- Runway Dev preparation ---------------- */
+  /* ---------------- multi-provider preparation ---------------- */
   const video = catalog.json?.integrations?.video || {};
-  check('video integration is wired to Runway Dev', video.provider === 'runway' && video.name === 'Runway Dev', `${video.provider}/${video.name}`);
   check(
-    'catalog tells the operator the exact env var needed',
-    JSON.stringify(video.requiredEnv) === JSON.stringify(['RUNWAYML_API_SECRET']),
+    'video integration reports one entry per official provider',
+    video.provider === 'multi-provider' &&
+      ['google', 'kling', 'runway', 'luma', 'byteplus'].every((id) => Boolean(video.providers?.[id])),
+    `${video.provider}/${Object.keys(video.providers || {}).join(',')}`,
+  );
+  check(
+    'catalog tells the operator the exact env vars needed',
+    [
+      'GOOGLE_SERVICE_ACCOUNT_JSON',
+      'GOOGLE_CLOUD_PROJECT',
+      'KLING_ACCESS_KEY',
+      'KLING_SECRET_KEY',
+      'RUNWAYML_API_SECRET',
+      'LUMA_API_KEY',
+      'ARK_API_KEY',
+    ].every((name) => (video.requiredEnv || []).includes(name)),
     JSON.stringify(video.requiredEnv),
   );
   check(
-    'Runway Gen-4 is the only card enabled without an override',
-    JSON.stringify(video.enabledModels) === JSON.stringify(['runway-gen4']),
-    JSON.stringify(video.enabledModels),
+    'cards with a confirmed version are ready, Veo 3 Fast is held back',
+    JSON.stringify(video.readyModels) === JSON.stringify(['kling-2-1', 'runway-gen4', 'luma-ray-2', 'seedance-1']),
+    JSON.stringify(video.readyModels),
+  );
+  check(
+    'Veo 3 Fast is held back for a duration Google cannot serve',
+    /4, 6 or 8 seconds/.test(JSON.stringify(video.unavailableModels || [])),
+    JSON.stringify(video.unavailableModels),
   );
   check(
     'all five model cards survive with their names intact',
@@ -141,13 +166,19 @@ try {
     JSON.stringify(catalog.json?.models?.map((model) => model.nairaPerSecond)),
   );
   check(
-    'every card states whether Runway Dev can render it',
-    (catalog.json?.models || []).every((model) => typeof model.providerAvailable === 'boolean'),
-    JSON.stringify((catalog.json?.models || []).map((model) => model.providerAvailable)),
+    'every card names the provider that will render it',
+    (catalog.json?.models || []).every(
+      (model) =>
+        typeof model.providerAvailable === 'boolean' &&
+        typeof model.providerId === 'string' &&
+        typeof model.providerName === 'string',
+    ),
+    JSON.stringify((catalog.json?.models || []).map((model) => `${model.providerId}:${model.providerAvailable}`)),
   );
   check(
     'the catalogue never leaks a provider secret',
     !JSON.stringify(catalog.json).includes('sk-') &&
+      !JSON.stringify(catalog.json).includes('Bearer ') &&
       !('apiKey' in video) &&
       !('secret' in video) &&
       !('token' in video),
