@@ -144,9 +144,9 @@ try {
     JSON.stringify(video.requiredEnv),
   );
   check(
-    'cards with a confirmed version are enabled, Veo 3 Fast is held back',
+    'all five cards are enabled once their durations are approved',
     JSON.stringify((video.models || []).filter((model) => model.enabled).map((model) => model.modelId)) ===
-      JSON.stringify(['kling-2-1', 'runway-gen4', 'luma-ray-2', 'seedance-1']),
+      JSON.stringify(['veo-3-fast', 'kling-2-1', 'runway-gen4', 'luma-ray-2', 'seedance-1']),
     JSON.stringify((video.models || []).map((model) => `${model.modelId}:${model.enabled}`)),
   );
   check(
@@ -155,9 +155,15 @@ try {
     JSON.stringify(video.readyModels),
   );
   check(
-    'Veo 3 Fast is held back for a duration Google cannot serve',
-    /4, 6 or 8 seconds/.test(JSON.stringify(video.unavailableModels || [])),
+    'no card is held back for a duration its provider cannot serve',
+    JSON.stringify(video.unavailableModels || []) === JSON.stringify([]),
     JSON.stringify(video.unavailableModels),
+  );
+  check(
+    'each card carries its approved durations',
+    JSON.stringify((catalog.json?.models || []).map((model) => model.durations)) ===
+      JSON.stringify([[8], [5, 10], [5, 10], [5, 9], [5, 10]]),
+    JSON.stringify((catalog.json?.models || []).map((model) => model.durations)),
   );
   check(
     'all five model cards survive with their names intact',
