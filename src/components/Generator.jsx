@@ -18,12 +18,20 @@ import StatusBadge from './StatusBadge.jsx';
 import {
   ACCEPT_ATTRIBUTE,
   describeUploadError,
+  detectInAppBrowser,
   formatBytes,
   inspectUploadFile,
   prepareImage,
 } from '../lib/imageUpload.js';
 
 const DRAFT_KEY = 'sav_generation_draft';
+
+/* Resolved once: an in-app WebView blocks Android file pickers, so the upload
+   area shows a working route instead of failing silently. */
+const IN_APP_BROWSER =
+  typeof navigator === 'undefined'
+    ? { isInApp: false, name: '' }
+    : detectInAppBrowser(navigator.userAgent);
 const MIN_PROMPT = 8;
 const MAX_PROMPT = 1200;
 
@@ -139,9 +147,26 @@ export default function Generator({ variant = 'hero', onCreated }) {
   function onFileChange(event) {
     const input = event.target;
     const file = input.files && input.files.length > 0 ? input.files[0] : null;
-    // Reset so picking the same file again still fires a change event.
+    // Reset both pickers so choosing the same file again still fires a change.
     input.value = '';
+    if (filesInputRef.current) filesInputRef.current.value = '';
     acceptFile(file);
+  }
+
+  /** Copy the page address so it can be reopened in a real browser. */
+  async function copyPageLink() {
+    const link = typeof window === 'undefined' ? '' : window.location.href;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(link);
+      notify('Link copied — paste it into Chrome to upload', 'success');
+    } catch {
+      try {
+        window.prompt('Copy this link and open it in Chrome:', link);
+      } catch {
+        notify(link, 'info');
+      }
+    }
   }
 
   function onDrop(event) {
@@ -155,6 +180,7 @@ export default function Generator({ variant = 'hero', onCreated }) {
     setResult(null);
     setErrors((current) => ({ ...current, image: undefined }));
     if (fileInputRef.current) fileInputRef.current.value = '';
+    if (filesInputRef.current) filesInputRef.current.value = '';
   }
 
   function reset() {
@@ -333,6 +359,42 @@ export default function Generator({ variant = 'hero', onCreated }) {
             className="file-input-hidden"
             onChange={onFileChange}
           />
+
+          {/* Second native picker with NO `accept` attribute. Chrome on Android
+              opens the system photo picker for accept="image/*", and when that
+              picker is unavailable (some ROMs, managed devices, host apps) it
+              fails with a media-permission error. Without `accept`, Android
+              opens the document picker (My Files) instead. The selected file is
+              still validated for JPG/PNG/WebP below, so nothing loosens. */}
+          <input
+            ref={filesInputRef}
+            id="source-image-files"
+            name="source-image-files"
+            type="file"
+            className="file-input-hidden"
+            onChange={onFileChange}
+          />
+
+          <div className="upload-alt">
+            <label className="btn btn-ghost btn-sm" htmlFor="source-image-files">
+              <UploadIcon width={14} height={14} /> Choose from My Files
+            </label>
+            <span className="field-hint">
+              Gallery not opening? Use My Files — JPG, PNG and WebP are accepted.
+            </span>
+          </div>
+
+          {IN_APP_BROWSER.isInApp && (
+            <div className="notice notice-warning upload-notice" role="status">
+              <p>
+                This page is open inside {IN_APP_BROWSER.name}, which blocks Android file
+                pickers. Copy the link and open it in Chrome to upload your image.
+              </p>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={copyPageLink}>
+                Copy link
+              </button>
+            </div>
+          )}
 
           {errors.image && (
             <p className="field-error" id="source-image-error" role="alert">

@@ -59,6 +59,33 @@ export async function sniffFormat(file) {
   }
 }
 
+/* Host apps that render pages in their own WebView. They frequently refuse to
+ * open an Android file chooser at all and surface it as a media-permission
+ * error, so the UI can offer a working route instead of failing silently. */
+export const IN_APP_BROWSERS = [
+  { name: 'the Facebook app', test: /FBAN|FBAV|FB_IAB/i },
+  { name: 'the Instagram app', test: /Instagram/i },
+  { name: 'WhatsApp', test: /WhatsApp/i },
+  { name: 'the Messenger app', test: /Messenger/i },
+  { name: 'LINE', test: /Line\//i },
+  { name: 'WeChat', test: /MicroMessenger/i },
+  { name: 'Snapchat', test: /Snapchat/i },
+  { name: 'the X app', test: /Twitter/i },
+  { name: 'the LinkedIn app', test: /LinkedInApp/i },
+  { name: 'the TikTok app', test: /musical_ly|BytedanceWebview|TikTok/i },
+];
+
+/** Work out whether the page is running inside a host app's WebView.
+ *  Returns { isInApp, name } where `name` reads naturally in a sentence. */
+export function detectInAppBrowser(userAgent = '') {
+  const ua = String(userAgent || '');
+  const match = IN_APP_BROWSERS.find((entry) => entry.test.test(ua));
+  if (match) return { isInApp: true, name: match.name, reason: 'app' };
+  // Android WebViews append "; wv)" and usually have no file-chooser handler.
+  if (/;\s*wv\)/i.test(ua)) return { isInApp: true, name: 'this app', reason: 'webview' };
+  return { isInApp: false, name: '', reason: '' };
+}
+
 export function formatBytes(bytes) {
   if (!bytes) return '0 KB';
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -74,7 +101,7 @@ export function describeUploadError(error) {
   const code = String(error.code || '');
 
   if (name === 'NotAllowedError' || name === 'SecurityError' || code === 'permission_denied') {
-    return 'Your browser blocked the file picker. Tap the upload area again, or open Store AI Video in Chrome or your usual browser — no camera or microphone access is needed.';
+    return 'The picker did not open. Tap the upload area again, or use "Choose from My Files" below — no camera or microphone access is needed.';
   }
   if (name === 'NotFoundError') {
     return 'No image was selected. Tap the upload area to pick a JPG, PNG or WebP from your gallery or files.';
