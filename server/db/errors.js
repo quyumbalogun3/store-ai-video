@@ -27,4 +27,4 @@ export class DbConflictError extends Error {
   }
 }
 
-export const DB_REQUIRED_ENV = ['SUPABASE_DB_URL'];
+export const DB_REQUIRED_ENV = ['DATABASE_URL'];
