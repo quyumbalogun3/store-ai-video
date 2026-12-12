@@ -282,7 +282,8 @@ export default function Generator({ variant = 'hero', onCreated }) {
                 <span className="upload-format">{image.format}</span>
               </div>
               <div className="upload-preview-meta">
-                <strong title={image.name}>{image.name}</strong>
+                <span className="upload-filename-label">File name</span>
+                <strong className="upload-filename" title={image.name}>{image.name}</strong>
                 <span>
                   {image.width} × {image.height} px · {formatBytes(image.size)} · ready to upload
                 </span>
@@ -292,8 +293,10 @@ export default function Generator({ variant = 'hero', onCreated }) {
               </div>
               <div className="upload-preview-actions">
                 {/* A <label> activates the file input natively — no scripted
-                    .click(), which some Android browsers refuse. */}
-                <label className="btn btn-ghost btn-sm" htmlFor="source-image">
+                    .click(), which some Android browsers refuse. Replace uses the
+                    same My Files picker as the primary button, since that is the
+                    path proven to work on Android. */}
+                <label className="btn btn-ghost btn-sm" htmlFor="source-image-files">
                   <UploadIcon width={14} height={14} /> Replace
                 </label>
                 <button type="button" className="btn btn-ghost btn-sm btn-danger-ghost" onClick={removeImage}>
@@ -308,15 +311,15 @@ export default function Generator({ variant = 'hero', onCreated }) {
             <label
               ref={dropzoneRef}
               className={`dropzone ${dragging ? 'is-dragging' : ''} ${reading ? 'is-reading' : ''}`}
-              htmlFor="source-image"
+              htmlFor="source-image-files"
               tabIndex={0}
-              aria-label="Upload a source image"
+              aria-label="Upload an image from your files"
               aria-describedby={errors.image ? 'source-image-error' : undefined}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' || event.key === ' ') {
                   event.preventDefault();
                   try {
-                    fileInputRef.current?.click();
+                    filesInputRef.current?.click();
                   } catch (keyboardError) {
                     setErrors((current) => ({
                       ...current,
@@ -336,8 +339,8 @@ export default function Generator({ variant = 'hero', onCreated }) {
                 {reading ? <span className="spinner" /> : <UploadIcon width={22} height={22} />}
               </span>
               <p>
-                <strong>{reading ? 'Reading your image…' : 'Drag an image here'}</strong>
-                {!reading && ' or click to browse'}
+                <strong>{reading ? 'Reading your image…' : 'Upload Image'}</strong>
+                {!reading && ' — tap to browse your files'}
               </p>
               <span className="field-hint">A clear photo of a person, product or scene works best</span>
               <span className="dropzone-formats">
@@ -377,11 +380,11 @@ export default function Generator({ variant = 'hero', onCreated }) {
           />
 
           <div className="upload-alt">
-            <label className="btn btn-ghost btn-sm" htmlFor="source-image-files">
-              <UploadIcon width={14} height={14} /> Choose from My Files
+            <label className="btn btn-ghost btn-sm" htmlFor="source-image">
+              <GalleryIcon width={14} height={14} /> Choose from Gallery
             </label>
             <span className="field-hint">
-              Gallery not opening? Use My Files — JPG, PNG and WebP are accepted.
+              Upload Image opens My Files. Prefer your photos app? Use Choose from Gallery.
             </span>
           </div>
 
