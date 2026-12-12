@@ -135,6 +135,9 @@ function publicGeneration(generation) {
     estimatedCostKobo: generation.estimatedCostKobo,
     createdAt: generation.createdAt,
     imageName: generation.imageName || null,
+    providerId: generation.providerId || null,
+    providerName: generation.providerName || null,
+    providerModel: generation.providerModel || null,
     thumbnail: generation.imageDataUrl,
     videoUrl: generation.videoUrl || null,
     message: generation.message || null,
@@ -155,14 +158,18 @@ api.get('/catalog', (req, res) => {
     /*
      * Names and Naira prices are the product catalogue and are unchanged.
      * providerAvailable/providerModel are read-only routing facts so the UI and
-     * tests can tell which cards Runway Dev can actually render today.
+     * tests can tell which provider serves each card, and which cards that
+     * provider cannot render at the card's version or duration.
      */
     models: MODELS.map((model) => {
       const route = resolveRoute(model.id);
       return {
         ...model,
         providerAvailable: route.enabled,
+        providerId: route.providerId,
+        providerName: route.providerName,
         providerModel: route.providerModel,
+        providerDurations: route.durations,
         providerNote: route.note,
       };
     }),
@@ -308,15 +315,17 @@ api.post('/auth/logout', async (req, res, next) => {
 const ACTIVE_STATUSES = new Set(['queued', 'processing']);
 
 /**
- * Refreshes one generation from Runway. Only ever called for jobs that were
- * really submitted (they carry a providerTaskId) and only while they are still
- * active, so a finished or unconfigured job is never re-polled or rewritten.
+ * Refreshes one generation from the provider that owns its card. Only ever
+ * called for jobs that were really submitted (they carry a providerTaskId) and
+ * only while they are still active, so a finished job is never re-polled and a
+ * job whose provider is not connected is never rewritten.
  */
 async function refreshGeneration(generation) {
   if (!generation || !ACTIVE_STATUSES.has(generation.status) || !generation.providerTaskId) {
     return generation;
   }
-  if (!videoProviderStatus().connected) return generation;
+  if (!resolveRoute(generation.modelId)?.configured) return generation;
+  const providerLabel = generation.providerName || 'The provider';
 
   try {
     const result = await fetchJobStatus(generation);
@@ -333,15 +342,16 @@ async function refreshGeneration(generation) {
       generation.message = 'Render complete. Your clip is ready to preview and download.';
     } else if (result.status === 'failed') {
       generation.videoUrl = null;
-      generation.failure = result.failure || 'Runway could not render this job.';
+      generation.failure = result.failure || `${providerLabel} could not render this job.`;
       generation.message = generation.failure;
     } else if (result.status === 'processing') {
-      generation.message = 'Runway is rendering your clip.';
+      generation.message = `${providerLabel} is rendering your clip.`;
     }
     generation.updatedAt = now;
   } catch (error) {
     /* A failed status check must not fabricate progress or failure. */
-    generation.lastProviderError = error?.message || 'Could not refresh this job with Runway.';
+    generation.lastProviderError =
+      error?.message || `Could not refresh this job with ${providerLabel}.`;
     generation.updatedAt = new Date().toISOString();
   }
   return generation;
@@ -462,6 +472,8 @@ api.post('/generations', requireAuth, async (req, res, next) => {
       estimatedCostKobo: estimateCostKobo(model, durationSeconds),
       videoUrl: null,
       providerTaskId: null,
+      providerId: route?.providerId || null,
+      providerName: route?.providerName || null,
       providerModel: route?.providerModel || null,
       providerStatus: null,
       progress: null,
@@ -475,15 +487,17 @@ api.post('/generations', requireAuth, async (req, res, next) => {
     };
 
     // Real provider boundary. Nothing is charged and no status is invented: the
-    // job becomes "queued" only once Runway returns a task id, and becomes
-    // "completed" only when Runway returns an actual video file.
+    // job becomes "queued" only once the card's own provider returns a task id,
+    // and becomes "completed" only when that provider returns a video file.
     try {
       const job = await submitVideoJob({ generation, model });
       generation.status = 'queued';
       generation.providerTaskId = job.providerTaskId;
+      generation.providerId = job.providerId;
+      generation.providerName = job.providerName;
       generation.providerModel = job.providerModel;
       generation.submittedAt = new Date().toISOString();
-      generation.message = `Submitted to Runway Dev (${job.providerModel}). We keep checking its status until the clip is ready.`;
+      generation.message = `Submitted to ${job.providerName} (${job.providerModel}). We keep checking its status until the clip is ready.`;
     } catch (error) {
       if (error instanceof ProviderNotConnectedError || error instanceof ProviderModelUnavailableError) {
         generation.status = 'awaiting_provider';
