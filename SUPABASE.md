@@ -6,7 +6,7 @@ key or a permanent file URL.
 
 | Layer | Configured | Without credentials |
 | --- | --- | --- |
-| Database | `SUPABASE_DB_URL` → PostgreSQL repository | temporary `data/db.json` (wiped on redeploy) |
+| Database | `DATABASE_URL` → PostgreSQL repository | temporary `data/db.json` (wiped on redeploy) |
 | Files | `R2_*` → private R2 bucket, presigned GET URLs | local disk + HMAC-signed URLs (wiped on redeploy) |
 
 `/api/health` reports which mode is live, whether it actually connected, and which
@@ -20,12 +20,12 @@ instead of quietly writing customer records somewhere else.
    AppJet settings, which fills the values for you).
 2. Copy the connection string: **Project Settings → Database → Connection
    string → URI**. Use the **Session pooler** URI for a long-running Node server.
-3. Set it as `SUPABASE_DB_URL` in **Settings → Environment variables** (never in
+3. Set it as `DATABASE_URL` in **Settings → Environment variables** (never in
    the repository).
 4. Apply the schema, either way:
 
    ```bash
-   SUPABASE_DB_URL="postgresql://postgres.<ref>:<password>@<host>:5432/postgres" npm run db:migrate
+   DATABASE_URL="postgresql://postgres.<ref>:<password>@<host>:5432/postgres" npm run db:migrate
    ```
 
    or paste `server/db/migrations/0001_init.sql` into the Supabase SQL editor.
