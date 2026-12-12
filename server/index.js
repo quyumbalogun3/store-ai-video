@@ -98,8 +98,36 @@ if (!fs.existsSync(path.join(distDir, 'index.html'))) {
  * downgraded to the temporary JSON file.
  */
 const repo = getRepo();
-const dbHealth = await repo.init();
-const storageHealth = await getStorage().health();
+let dbHealth;
+try {
+  dbHealth = await repo.init();
+} catch (error) {
+  /*
+   * A configured database that cannot be reached must not take the whole site
+   * down: the process keeps serving, /api/health reports the failure and
+   * data routes answer 503. Nothing is silently written to the JSON file.
+   */
+  dbHealth = {
+    mode: repo.mode ?? 'unknown',
+    connected: false,
+    persistence: 'permanent',
+    error: error?.message ?? 'Database unavailable.',
+    hint: error?.hint ?? null,
+  };
+}
+
+let storageHealth;
+try {
+  storageHealth = await getStorage().health();
+} catch (error) {
+  storageHealth = {
+    mode: 'unknown',
+    connected: false,
+    private: true,
+    persistence: 'permanent',
+    error: error?.message ?? 'Storage unavailable.',
+  };
+}
 
 console.log(
   `[server] database: ${dbHealth.mode}${dbHealth.connected ? ' (connected)' : ' (NOT connected)'}`,
