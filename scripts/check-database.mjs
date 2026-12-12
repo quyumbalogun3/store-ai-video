@@ -1,54 +1,91 @@
 /**
- * Database + storage readiness check.
+ * Database readiness check.
  *
  *   npm run db:check
  *
- * Prints what is configured, whether it actually connects, and which environment
- * variables are still missing. Exits non-zero when permanent storage is not ready,
- * so it can gate a release. It never prints secret values.
+ * Reports, in order: which variable supplied the connection string, whether the
+ * database answers, which expected tables exist, and whether Row Level Security
+ * plus ownership policies are in place. Never prints the connection string.
+ *
+ * Exits non-zero when the database is unreachable, the schema is missing or RLS
+ * is not protecting user data, so it can gate a release.
  */
-import { getRepo, databaseConfig } from '../server/db/index.js';
-import { getStorage, r2Config } from '../server/storage/index.js';
-import { runMigrations } from '../server/db/migrate.js';
+import pg from 'pg';
+import { resolveDbConfig } from '../server/db/config.js';
+import { EXPECTED_TABLES, createSchemaInspector } from '../server/db/schema.js';
+import { DB_REQUIRED_ENV } from '../server/db/errors.js';
 
-const mask = (value) => (value ? `${String(value).slice(0, 4)}…(${String(value).length} chars)` : '(unset)');
+let failures = 0;
 
-const dbConfig = databaseConfig();
-const storageConfig = r2Config();
+function line(ok, label, detail = '') {
+  const mark = ok === true ? 'PASS' : ok === false ? 'FAIL' : 'INFO';
+  if (ok === false) failures += 1;
+  console.log(`  [${mark}] ${label}${detail ? ` — ${detail}` : ''}`);
+}
 
-console.log('Store AI Video — storage readiness\n');
+const config = resolveDbConfig();
 
-console.log(`Database (Supabase PostgreSQL)`);
-console.log(`  mode          : ${dbConfig.configured ? 'supabase' : 'local-json (TEMPORARY)'}`);
-console.log(`  connection    : ${dbConfig.configured ? 'SUPABASE_DB_URL is set' : 'missing'}`);
-if (!dbConfig.configured) console.log(`  missing       : ${dbConfig.missing.join(', ')}`);
+console.log('\nStore AI Video — database readiness\n');
 
-const repo = getRepo();
-const dbHealth = await repo.init().catch((error) => ({
-  mode: repo.mode ?? 'unknown',
-  connected: false,
-  error: error.message,
-  hint: error.hint ?? null,
-}));
-console.log(`  connected     : ${dbHealth.connected ? 'yes' : 'NO'}`);
-console.log(`  persistence   : ${dbHealth.persistence}`);
-if (dbHealth.error) console.log(`  error         : ${dbHealth.error}`);
-if (dbHealth.hint) console.log(`  hint          : ${dbHealth.hint}`);
+line(
+  config.configured,
+  'connection string available to the server',
+  config.configured
+    ? `from ${config.source} (host ${config.host}, database ${config.database})`
+    : `missing ${DB_REQUIRED_ENV[0]}`,
+);
+if (config.configured) {
+  line(
+    config.tlsVerified,
+    'TLS verified against the Supabase CA',
+    config.tlsVerified ? 'certificate pinned' : 'encrypted, chain not pinned (set SUPABASE_DB_CA_CERT to pin)',
+  );
+}
 
-const migration = await runMigrations({ log: () => {} });
-console.log(`  migrations    : ${migration.ok ? `${migration.applied.length} applied, ${migration.skipped.length} already applied` : `not applied — ${migration.error}`}`);
+if (!config.configured) {
+  console.log('\nSet DATABASE_URL (Supabase → Project Settings → Database) and run again.\n');
+  process.exit(1);
+}
 
-console.log(`\nFile storage (Cloudflare R2)`);
-console.log(`  mode          : ${storageConfig.configured ? 'r2' : 'local disk (TEMPORARY)'}`);
-console.log(`  bucket        : ${storageConfig.bucket ? mask(storageConfig.bucket) : '(unset)'}`);
-if (!storageConfig.configured) console.log(`  missing       : ${storageConfig.missing.join(', ')}`);
-const storageHealth = await getStorage().health();
-console.log(`  connected     : ${storageHealth.connected ? 'yes' : 'NO'}`);
-console.log(`  private       : ${storageHealth.private ? 'yes (signed URLs only)' : 'NO — check configuration'}`);
-if (storageHealth.error) console.log(`  error         : ${storageHealth.error}`);
+const client = new pg.Client({
+  connectionString: config.url,
+  ssl: config.ssl,
+  connectionTimeoutMillis: 15000,
+});
 
-await repo.close?.();
+try {
+  await client.connect();
+  line(true, 'database reachable');
 
-const ready = dbHealth.connected && dbHealth.persistence === 'permanent' && storageHealth.connected && storageHealth.persistence === 'permanent';
-console.log(`\n${ready ? '✓ Permanent database and file storage are ready.' : '✗ Not ready for permanent storage yet — see the missing items above.'}`);
-process.exit(ready ? 0 : 1);
+  const describe = createSchemaInspector((text, params) => client.query(text, params));
+  const schema = await describe();
+
+  for (const table of EXPECTED_TABLES) {
+    const info = schema.tables[table];
+    line(info.exists, `table ${table}`, info.exists ? `rls=${info.rls} policies=${info.policies}` : 'missing');
+  }
+
+  line(schema.ready, 'all expected tables present', schema.ready ? '' : `missing ${schema.missing.join(', ')}`);
+  line(
+    schema.rls.ok,
+    'row level security enabled on user tables',
+    schema.rls.ok ? 'profiles, media_files, generations, wallet_transactions' : `missing on ${schema.rls.missing.join(', ')}`,
+  );
+  line(
+    schema.rls.policiesMissing.length === 0,
+    'ownership policies present',
+    schema.rls.policiesMissing.length ? `no policy on ${schema.rls.policiesMissing.join(', ')}` : 'each user table has policies',
+  );
+
+  const { rows: applied } = await client.query(
+    'select version, applied_at from public.schema_migrations order by version',
+  ).catch(() => ({ rows: [] }));
+  line(true, 'migrations recorded', applied.length ? applied.map((r) => r.version).join(', ') : 'none recorded yet');
+} catch (error) {
+  line(false, 'database reachable', error.message);
+} finally {
+  await client.end().catch(() => {});
+}
+
+console.log(failures === 0 ? '\nDatabase ready.\n' : `\n${failures} check(s) failed.\n`);
+process.exit(failures === 0 ? 0 : 1);
