@@ -180,6 +180,50 @@ try {
 
   await page.getByRole('button', { name: 'Remove' }).click();
 
+  // --- secondary picker: the My Files path (no accept filter) ---------------
+  const filesInput = page.locator('input#source-image-files');
+  check('My Files input exists', (await filesInput.count()) === 1);
+  check('My Files input is type=file', (await filesInput.getAttribute('type')) === 'file');
+  check('My Files input has no accept filter', (await filesInput.getAttribute('accept')) === null);
+  check(
+    'My Files control is a label bound to that input',
+    (await page.locator('label[for="source-image-files"]').count()) === 1,
+  );
+
+  const [filesChooser] = await Promise.all([
+    page.waitForEvent('filechooser', { timeout: 5000 }),
+    page.locator('label[for="source-image-files"]').click(),
+  ]);
+  check('tapping "Choose from My Files" opens the native file chooser', Boolean(filesChooser));
+
+  await filesChooser.setFiles({ name: 'IMG_0007', mimeType: '', buffer: jpeg });
+  await page.waitForFunction(
+    () => document.querySelector('.upload-format')?.textContent.trim() === 'JPG',
+    null,
+    { timeout: 10000 },
+  );
+  check(
+    'a My Files selection previews even when the picker reports no MIME type',
+    await page.locator('.upload-preview img').isVisible(),
+  );
+
+  await page.getByRole('button', { name: 'Remove' }).click();
+
+  // --- in-app browsers are told what to do instead of failing silently ------
+  const inApp = await browser.newPage({
+    viewport: { width: 390, height: 844 },
+    userAgent:
+      'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.0.0 Mobile Safari/537.36 WhatsApp/2.23.1',
+  });
+  await inApp.goto(`${BASE}/studio`, { waitUntil: 'domcontentloaded' });
+  await inApp.locator('.dropzone').waitFor({ state: 'visible' });
+  check('in-app browser shows guidance with a copy-link action', await inApp.locator('.upload-notice').isVisible());
+  check(
+    'in-app guidance names the host app',
+    /WhatsApp/.test(await inApp.locator('.upload-notice').innerText()),
+  );
+  await inApp.close();
+
   // --- unsupported file shows a useful error -------------------------------
   const [pdfChooser] = await Promise.all([
     page.waitForEvent('filechooser', { timeout: 5000 }),

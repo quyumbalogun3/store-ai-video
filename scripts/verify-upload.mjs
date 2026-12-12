@@ -13,6 +13,7 @@ import {
   MAX_UPLOAD_BYTES,
   UploadError,
   describeUploadError,
+  detectInAppBrowser,
   formatBytes,
   inspectUploadFile,
   resolveFormat,
@@ -105,7 +106,8 @@ await check('rejects empty, oversize and non-image files with useful messages', 
 
 await check('explains a browser-blocked picker without blaming the user', () => {
   const blocked = describeUploadError(Object.assign(new Error('denied'), { name: 'NotAllowedError' }));
-  assert.match(blocked, /blocked the file picker/i);
+  assert.match(blocked, /picker did not open/i);
+  assert.match(blocked, /My Files/);
   assert.match(blocked, /no camera or microphone access is needed/i);
 
   const cancelled = describeUploadError(Object.assign(new Error('none'), { name: 'NotFoundError' }));
@@ -135,6 +137,39 @@ await check('upload UI never asks for camera or microphone permission', () => {
   assert.match(generator, /accept=\{ACCEPT_ATTRIBUTE\}/);
   assert.match(generator, /type="file"/);
   assert.ok(!/capture=/.test(generator), 'the input must not use the capture attribute (that opens the camera)');
+});
+
+await check('detects an in-app browser that blocks Android file pickers', () => {
+  const chromeAndroid =
+    'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
+  assert.equal(detectInAppBrowser(chromeAndroid).isInApp, false);
+  assert.equal(detectInAppBrowser('').isInApp, false);
+
+  const whatsapp =
+    'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.0.0 Mobile Safari/537.36 WhatsApp/2.23.1';
+  const whatsappResult = detectInAppBrowser(whatsapp);
+  assert.equal(whatsappResult.isInApp, true);
+  assert.match(whatsappResult.name, /WhatsApp/);
+
+  const facebook =
+    'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.0.0 Mobile Safari/537.36 [FBAN/EMA;FBAV/400.0.0.1;]';
+  assert.match(detectInAppBrowser(facebook).name, /Facebook/);
+
+  const webview =
+    'Mozilla/5.0 (Linux; Android 13; Pixel 7; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.0.0 Mobile Safari/537.36';
+  assert.equal(detectInAppBrowser(webview).isInApp, true);
+});
+
+await check('upload UI offers a second picker without an accept filter (My Files)', () => {
+  const generator = readFileSync(new URL('../src/components/Generator.jsx', import.meta.url), 'utf8');
+  assert.match(generator, /id="source-image-files"/);
+  assert.match(generator, /htmlFor="source-image-files"/);
+  // The My Files input must not carry `accept`: that filter is what routes
+  // Android to the system photo picker instead of the document picker.
+  const afterId = generator.slice(generator.indexOf('id="source-image-files"'));
+  const inputTag = afterId.slice(0, afterId.indexOf('/>'));
+  assert.ok(!/accept=/.test(inputTag), 'the My Files input must not set accept');
+  assert.match(inputTag, /type="file"/);
 });
 
 console.log(`\nimage upload: ${passed} checks passed`);
