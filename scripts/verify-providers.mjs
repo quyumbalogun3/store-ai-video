@@ -16,7 +16,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { MODELS } from '../server/models.js';
+import { MODELS, durationsFor, supportsDuration } from '../server/models.js';
 import {
   MODEL_ROUTES,
   PROVIDERS,
@@ -163,8 +163,8 @@ try {
   );
 
   check(
-    'Luma Ray 2 is only offered at the 5 second length it serves',
-    JSON.stringify(resolveRoute('luma-ray-2').durations) === JSON.stringify([5]),
+    'Luma Ray 2 offers exactly the 5 and 9 second lengths it serves',
+    JSON.stringify(resolveRoute('luma-ray-2').durations) === JSON.stringify([5, 9]),
     JSON.stringify(resolveRoute('luma-ray-2').durations),
   );
   check(
@@ -174,8 +174,40 @@ try {
     ),
   );
 
+  /*
+   * Approved per-card durations: Veo 3 Fast 8 s, Luma Ray 2 5 s or 9 s, and
+   * Kling, Runway and Seedance 5 s or 10 s. Each card carries its own list so
+   * the studio can only order a length its provider really renders.
+   */
+  const expectedDurations = {
+    'veo-3-fast': [8],
+    'kling-2-1': [5, 10],
+    'runway-gen4': [5, 10],
+    'luma-ray-2': [5, 9],
+    'seedance-1': [5, 10],
+  };
+  for (const [modelId, expected] of Object.entries(expectedDurations)) {
+    const model = MODELS.find((entry) => entry.id === modelId);
+    const route = resolveRoute(modelId);
+    check(
+      `${modelId} offers exactly ${expected.join(' and ')} seconds`,
+      JSON.stringify(durationsFor(model)) === JSON.stringify(expected) &&
+        JSON.stringify(route.durations) === JSON.stringify(expected),
+      `card ${JSON.stringify(durationsFor(model))} / provider ${JSON.stringify(route.durations)}`,
+    );
+  }
   check(
-    'all five card names survive unchanged',
+    'Veo 3 Fast is enabled on its approved 8 second option',
+    resolveRoute('veo-3-fast').enabled === true && !resolveRoute('veo-3-fast').durations.includes(4),
+    JSON.stringify(resolveRoute('veo-3-fast').durations),
+  );
+  check(
+    'a length a provider does not render is unsupported, never trimmed',
+    supportsDuration(MODELS.find((model) => model.id === 'luma-ray-2'), 10) === false &&
+      supportsDuration(MODELS.find((model) => model.id === 'veo-3-fast'), 5) === false,
+  );
+
+  check(
     JSON.stringify(MODELS.map((model) => model.name)) ===
       JSON.stringify(['Veo 3 Fast', 'Kling 2.1', 'Runway Gen-4', 'Luma Ray 2', 'Seedance 1.0']),
     JSON.stringify(MODELS.map((model) => model.name)),
@@ -188,7 +220,7 @@ try {
 
   /* ---------------- honesty: nothing leaves the server unconfigured ---------------- */
   calls.length = 0;
-  for (const modelId of ['kling-2-1', 'runway-gen4', 'luma-ray-2', 'seedance-1']) {
+  for (const modelId of ['veo-3-fast', 'kling-2-1', 'runway-gen4', 'luma-ray-2', 'seedance-1']) {
     let error = null;
     try {
       await submitVideoJob({ generation: generation({ modelId }), model: { name: modelId } });
@@ -398,8 +430,12 @@ try {
   );
   check('status reports which providers are connected', status.connected === true && status.providers.byteplus.configured === true);
   check('status names the env var that supplied each key', status.providers.luma.keySource === 'LUMA_API_KEY', status.providers.luma.keySource);
-  check('status lists the cards still held back', JSON.stringify(status.unavailableModels.map((entry) => entry.modelId)) === JSON.stringify(['veo-3-fast']), JSON.stringify(status.unavailableModels));
-  check('status lists the cards ready to render', JSON.stringify(status.readyModels) === JSON.stringify(['kling-2-1', 'runway-gen4', 'luma-ray-2', 'seedance-1']), JSON.stringify(status.readyModels));
+  check('status lists the cards still held back', JSON.stringify(status.unavailableModels) === JSON.stringify([]), JSON.stringify(status.unavailableModels));
+  check(
+    'status lists the cards ready to render',
+    JSON.stringify(status.readyModels) === JSON.stringify(['veo-3-fast', 'kling-2-1', 'runway-gen4', 'luma-ray-2', 'seedance-1']),
+    JSON.stringify(status.readyModels),
+  );
 } catch (error) {
   failures.push(`unexpected error: ${error.stack || error.message}`);
 } finally {
