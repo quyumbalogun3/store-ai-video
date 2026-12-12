@@ -103,18 +103,29 @@ try {
 
   // --- input contract -------------------------------------------------------
   const input = page.locator('input#source-image');
-  check('file input exists', (await input.count()) === 1);
-  check('input type is file', (await input.getAttribute('type')) === 'file');
-  check('input accept is image/*', (await input.getAttribute('accept')) === 'image/*');
-  check('input has no capture attribute (never opens the camera)', (await input.getAttribute('capture')) === null);
+  check('gallery file input exists', (await input.count()) === 1);
+  check('gallery input type is file', (await input.getAttribute('type')) === 'file');
+  check('gallery input accept is image/*', (await input.getAttribute('accept')) === 'image/*');
+  check('gallery input has no capture attribute (never opens the camera)', (await input.getAttribute('capture')) === null);
   check(
-    'input is not display:none (Android can open it)',
+    'gallery input is not display:none (Android can open it)',
     await input.evaluate((element) => getComputedStyle(element).display !== 'none'),
   );
+
+  const filesInput = page.locator('input#source-image-files');
+  check('My Files input exists', (await filesInput.count()) === 1);
+  check('My Files input is type=file', (await filesInput.getAttribute('type')) === 'file');
+  check('My Files input has no accept filter', (await filesInput.getAttribute('accept')) === null);
   check(
-    'dropzone is a label bound to the input',
+    'primary dropzone is labeled "Upload Image" and bound to the My Files input',
     (await page.locator('label.dropzone').count()) === 1 &&
-      (await page.locator('label.dropzone').getAttribute('for')) === 'source-image',
+      (await page.locator('label.dropzone').getAttribute('for')) === 'source-image-files' &&
+      /Upload Image/.test(await page.locator('label.dropzone').innerText()),
+  );
+  check(
+    'gallery stays available as an alternative control',
+    (await page.locator('label[for="source-image"]').count()) === 1 &&
+      /Choose from Gallery/.test(await page.locator('label[for="source-image"]').innerText()),
   );
 
   // --- the actual reported failure: tapping the dropzone --------------------
@@ -129,6 +140,7 @@ try {
   check('JPG selection shows a preview', await page.locator('.upload-preview img').isVisible());
   check('JPG preview reports the format badge', (await page.locator('.upload-format').innerText()).trim() === 'JPG');
   check('JPG preview reports dimensions', /2\s*×\s*2/.test(await page.locator('.upload-preview-meta').innerText()));
+  check('preview shows the file name', /photo\.jpg/.test(await page.locator('.upload-filename').innerText()));
   check('success toast confirms the image is ready', /JPG image ready/.test(await page.locator('body').innerText()));
 
   // --- replace with PNG through the label, not a scripted click -------------
@@ -180,30 +192,21 @@ try {
 
   await page.getByRole('button', { name: 'Remove' }).click();
 
-  // --- secondary picker: the My Files path (no accept filter) ---------------
-  const filesInput = page.locator('input#source-image-files');
-  check('My Files input exists', (await filesInput.count()) === 1);
-  check('My Files input is type=file', (await filesInput.getAttribute('type')) === 'file');
-  check('My Files input has no accept filter', (await filesInput.getAttribute('accept')) === null);
-  check(
-    'My Files control is a label bound to that input',
-    (await page.locator('label[for="source-image-files"]').count()) === 1,
-  );
-
-  const [filesChooser] = await Promise.all([
+  // --- gallery alternative: still a working native picker ------------------
+  const [galleryChooser] = await Promise.all([
     page.waitForEvent('filechooser', { timeout: 5000 }),
-    page.locator('label[for="source-image-files"]').click(),
+    page.locator('label[for="source-image"]').click(),
   ]);
-  check('tapping "Choose from My Files" opens the native file chooser', Boolean(filesChooser));
+  check('tapping "Choose from Gallery" opens the native file chooser', Boolean(galleryChooser));
 
-  await filesChooser.setFiles({ name: 'IMG_0007', mimeType: '', buffer: jpeg });
+  await galleryChooser.setFiles({ name: 'IMG_0007', mimeType: '', buffer: jpeg });
   await page.waitForFunction(
     () => document.querySelector('.upload-format')?.textContent.trim() === 'JPG',
     null,
     { timeout: 10000 },
   );
   check(
-    'a My Files selection previews even when the picker reports no MIME type',
+    'a Gallery selection previews even when the picker reports no MIME type',
     await page.locator('.upload-preview img').isVisible(),
   );
 

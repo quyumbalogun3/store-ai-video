@@ -41,6 +41,15 @@ export const ImageIcon = (props) => (
   </Icon>
 );
 
+export const GalleryIcon = (props) => (
+  <Icon {...props}>
+    <rect x="3" y="5" width="18" height="14" rx="2.5" />
+    <circle cx="8.5" cy="10" r="1.4" />
+    <path d="m5 17 4-4a2 2 0 0 1 2.8 0l2.2 2.2" />
+    <path d="M14.5 13.5 16 12a2 2 0 0 1 2.8 0L21 14.2" />
+  </Icon>
+);
+
 export const FilmIcon = (props) => (
   <Icon {...props}>
     <rect x="3" y="4" width="18" height="16" rx="3" />

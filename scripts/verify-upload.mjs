@@ -170,6 +170,13 @@ await check('upload UI offers a second picker without an accept filter (My Files
   const inputTag = afterId.slice(0, afterId.indexOf('/>'));
   assert.ok(!/accept=/.test(inputTag), 'the My Files input must not set accept');
   assert.match(inputTag, /type="file"/);
+
+  // My Files is the primary control (it is the path that works on the user's
+  // Android phone); the gallery picker stays available as the alternative.
+  assert.match(generator, /Upload Image/);
+  assert.match(generator, /Choose from Gallery/);
+  assert.match(generator, /htmlFor="source-image"/);
+  assert.match(generator, /className="upload-filename"/);
 });
 
 console.log(`\nimage upload: ${passed} checks passed`);

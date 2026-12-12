@@ -1223,6 +1223,14 @@ label.btn:focus-visible {
   color: var(--muted-2);
 }
 
+.upload-preview-meta .upload-filename-label {
+  font-size: 0.66rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+  color: var(--muted-2);
+}
+
 .upload-preview-actions {
   display: flex;
   gap: 4px;
