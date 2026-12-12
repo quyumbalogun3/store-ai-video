@@ -2,9 +2,12 @@
 
 Every studio card keeps its original name, vendor and Naira price. Each one is
 routed to the **official API of the exact version printed on the card**. Nothing
-is substituted silently: if a provider cannot serve the card's version or its
-5 s / 10 s durations, the card is marked unavailable with the reason instead of
-being quietly re-pointed at a newer model.
+is substituted silently: if a provider cannot serve the card's version, or a
+requested length is not one the card offers, the request is refused with the
+reason instead of being quietly re-pointed at a newer model or shortened.
+
+Approved durations per card: **Veo 3 Fast 8 s**, **Luma Ray 2 5 s or 9 s**,
+**Kling 2.1 / Runway Gen-4 / Seedance 1.0 5 s or 10 s**.
 
 All credentials are read only inside `server/services/providers/*` and
 `server/services/runway.js`. `GET /api/catalog` returns a redacted
@@ -13,20 +16,20 @@ one needs, which cards are ready) and never a key.
 
 | Card | Vendor on card | Provider API | Exact model ID | Durations sold / served | State |
 | --- | --- | --- | --- | --- | --- |
-| Veo 3 Fast | Google | Vertex AI (Veo) | `veo-3.0-fast-generate-001` | card 5 s / 10 s — Google serves **4, 6 or 8 s only** | **held back** (duration mismatch) |
+| Veo 3 Fast | Google | Vertex AI (Veo) | `veo-3.0-fast-generate-001` | **8 s** (approved) — Google serves 4, 6 or 8 s | ready once keys are set |
 | Kling 2.1 | Kling | Kling API | `kling-v2-1` (`KLING_MODE=std`) | 5 s / 10 s — 5 s / 10 s | ready once keys are set |
 | Runway Gen-4 | Runway | Runway Dev API | `gen4_turbo` | 5 s / 10 s — 5 s / 10 s | ready once key is set |
-| Luma Ray 2 | Luma | Luma Dream Machine API | `ray-2` | card 5 s / 10 s — Luma serves **5 s or 9 s** | 5 s ready; the 10 s option is refused, not trimmed |
+| Luma Ray 2 | Luma | Luma Dream Machine API | `ray-2` | **5 s / 9 s** (approved) — Luma serves 5 s or 9 s | ready once key is set |
 | Seedance 1.0 | Seedance (BytePlus) | BytePlus ModelArk | `seedance-1-0-pro-250528` | 5 s / 10 s — 5 s / 10 s | ready once key is set |
 
 ## Expected cost per render (provider list prices, before your margin)
 
-| Card | Billing unit | 5 s | 10 s | Source |
+| Card | Billing unit | 5 s | 9 s / 10 s | Source |
 | --- | --- | --- | --- | --- |
-| Veo 3 Fast | $0.10 / s silent, $0.15 / s with audio | n/a (4/6/8 s only) | n/a | Google Veo pricing |
+| Veo 3 Fast | $0.10 / s silent, $0.15 / s with audio | n/a | 8 s only: ≈ $0.80 silent | Google Veo pricing |
 | Kling 2.1 | per-second units in the Kling console | confirm in console | confirm in console | Kling moved its public sheet to 4.0-era units; the 2.1 rate must be read from your own account |
 | Runway Gen-4 | 5 credits / s × $0.01 | $0.25 | $0.50 | Runway pricing page |
-| Luma Ray 2 | credits / s by resolution (legacy model) | confirm in API dashboard | refused | Luma's public sheet now lists Ray3.2 / Ray3.14 tiers |
+| Luma Ray 2 | credits / s by resolution (legacy model) | confirm in API dashboard | 9 s: confirm in API dashboard | Luma's public sheet now lists Ray3.2 / Ray3.14 tiers |
 | Seedance 1.0 Pro | $2.50 per 1 M video tokens | ≈ $0.26 (720p) | ≈ $0.51 (720p) | BytePlus ModelArk pricing |
 
 Two figures are deliberately marked *confirm*: the providers changed their
@@ -39,10 +42,9 @@ read from the account that will be billed. No number here is invented.
    service account that has `roles/aiplatform.user`. Paste the JSON on one line
    as `GOOGLE_SERVICE_ACCOUNT_JSON`, plus `GOOGLE_CLOUD_PROJECT` (and
    `GOOGLE_CLOUD_LOCATION`, default `us-central1`). Veo 3 Fast also needs
-   billing/allow-list approval on the project. **Blocked on a product decision:**
-   the card sells 5 s and 10 s but Google renders 4, 6 or 8 s. Approve an
-   8-second option for this card (or accept a duration change) and it can be
-   switched on; until then it stays visibly unavailable.
+   billing/allow-list approval on the project. The approved length for this card
+   is **8 s** — the only length Google also serves at 1080p — so 4 s and 6 s are
+   not offered and any other requested length is refused.
 2. **Kling 2.1** — an access key + secret key from the Kling developer console
    (`KLING_ACCESS_KEY`, `KLING_SECRET_KEY`; `KLING_MODE=std|pro`, base URL
    `KLING_API_BASE_URL`, default Singapore). The adapter signs a short-lived
@@ -52,8 +54,9 @@ read from the account that will be billed. No number here is invented.
 4. **Luma Ray 2** — `LUMA_API_KEY` **and** `PUBLIC_BASE_URL` (the deployed https
    origin). Luma accepts a public image URL only, so the uploaded frame is
    served from `/media/<file>`; without `PUBLIC_BASE_URL` the Luma submit is
-   refused rather than sent with a base64 frame Luma would reject. Luma also
-   serves 5 s or 9 s, so the 10 s option is refused for this card.
+   refused rather than sent with a base64 frame Luma would reject. This card
+   offers the 5 s and 9 s lengths Luma renders; any other length is refused
+   instead of being trimmed.
 5. **Seedance 1.0** — `ARK_API_KEY` from BytePlus ModelArk. The adapter sends the
    frame as a base64 data URL and the parameters in ModelArk's command text.
 
