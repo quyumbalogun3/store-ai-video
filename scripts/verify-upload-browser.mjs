@@ -124,8 +124,8 @@ try {
   );
   check(
     'gallery stays available as an alternative control',
-    (await page.locator('label[for="source-image"]').count()) === 1 &&
-      /Choose from Gallery/.test(await page.locator('label[for="source-image"]').innerText()),
+    (await page.locator('label.btn[for="source-image"]').count()) === 1 &&
+      /Choose from Gallery/.test(await page.locator('label.btn[for="source-image"]').innerText()),
   );
 
   // --- the actual reported failure: tapping the dropzone --------------------
@@ -195,7 +195,7 @@ try {
   // --- gallery alternative: still a working native picker ------------------
   const [galleryChooser] = await Promise.all([
     page.waitForEvent('filechooser', { timeout: 5000 }),
-    page.locator('label[for="source-image"]').click(),
+    page.locator('label.btn[for="source-image"]').click(),
   ]);
   check('tapping "Choose from Gallery" opens the native file chooser', Boolean(galleryChooser));
 

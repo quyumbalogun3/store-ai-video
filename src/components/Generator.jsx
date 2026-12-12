@@ -272,7 +272,7 @@ export default function Generator({ variant = 'hero', onCreated }) {
         {/* 1 — source image */}
         <div className={`field ${errors.image ? 'field-invalid' : ''}`}>
           <div className="field-label-row">
-            <label htmlFor="source-image">1. Source image</label>
+            <label htmlFor="source-image-files">1. Source image</label>
             <span className="field-hint">JPG, PNG or WebP · up to 12 MB</span>
           </div>
 
