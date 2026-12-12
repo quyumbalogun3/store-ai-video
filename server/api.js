@@ -152,7 +152,20 @@ api.get('/health', (req, res) => {
 api.get('/catalog', (req, res) => {
   res.json({
     currency: CURRENCY,
-    models: MODELS,
+    /*
+     * Names and Naira prices are the product catalogue and are unchanged.
+     * providerAvailable/providerModel are read-only routing facts so the UI and
+     * tests can tell which cards Runway Dev can actually render today.
+     */
+    models: MODELS.map((model) => {
+      const route = resolveRoute(model.id);
+      return {
+        ...model,
+        providerAvailable: route.enabled,
+        providerModel: route.providerModel,
+        providerNote: route.note,
+      };
+    }),
     durations: DURATIONS,
     aspectRatios: ASPECT_RATIOS,
     integrations: {
