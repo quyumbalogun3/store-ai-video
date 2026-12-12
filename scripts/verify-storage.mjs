@@ -132,7 +132,8 @@ async function main() {
   check('RLS enabled on sessions', /alter table public\.sessions enable row level security/.test(schema));
   check(
     'sessions are deny-all for clients (no anon/authenticated policy)',
-    !/on public\.sessions[\s\S]{0,400}to (anon|authenticated)/i.test(schema),
+    !/create policy[\s\S]{0,200}on public\.sessions/i.test(schema) &&
+      /revoke all on public\.sessions from anon/i.test(schema),
   );
   check('sessions are not granted to clients', !/grant[^;]*on public\.sessions to (anon|authenticated)/i.test(schema));
   check('wallet balance is not client-writable', /revoke[^;]*wallet_balance_kobo/i.test(schema) || /grant[^;]*update[^;]*full_name/i.test(schema));
