@@ -59,6 +59,7 @@ export default function Generator({ variant = 'hero', onCreated }) {
   const { notify } = useToast();
   const navigate = useNavigate();
   const fileInputRef = useRef(null);
+  const filesInputRef = useRef(null);
   const dropzoneRef = useRef(null);
   const promptRef = useRef(null);
   const modelGroupRef = useRef(null);
