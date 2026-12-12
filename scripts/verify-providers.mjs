@@ -355,7 +355,12 @@ try {
   check('a completed Luma generation exposes the clip', lumaDone.status === 'completed' && lumaDone.videoUrl === 'https://cdn.luma.example/clip.mp4', `${lumaDone.status} ${lumaDone.videoUrl}`);
 
   /* ---------------- BytePlus ModelArk (Seedance) ---------------- */
-  Object.assign(process.env, { ARK_API_KEY: SECRETS.ARK_API_KEY });
+  Object.assign(process.env, {
+    ARK_API_KEY: SECRETS.ARK_API_KEY,
+    /* Every provider is connected from here on, so the status section below
+       describes a fully configured studio. */
+    RUNWAYML_API_SECRET: SECRETS.RUNWAYML_API_SECRET,
+  });
 
   queue(200, { id: 'cgt-1' });
   calls.length = 0;
