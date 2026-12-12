@@ -35,7 +35,18 @@ function check(name, condition, detail) {
 }
 
 const server = spawn(process.execPath, ['server/index.js'], {
-  env: { ...process.env, PORT: String(PORT), DATA_DIR: dataDir, NODE_ENV: 'production' },
+  env: {
+    ...process.env,
+    PORT: String(PORT),
+    DATA_DIR: dataDir,
+    NODE_ENV: 'production',
+    /* Pin the integration off so the honesty checks below are deterministic. */
+    RUNWAYML_API_SECRET: '',
+    RUNWAY_API_KEY: '',
+    RUNWAY_MODEL_MAP: '',
+    AI_VIDEO_PROVIDER: '',
+    AI_VIDEO_API_KEY: '',
+  },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 
@@ -102,6 +113,45 @@ try {
     'payment integration reports NOT connected',
     catalog.json?.integrations?.payments?.connected === false,
     JSON.stringify(catalog.json?.integrations?.payments),
+  );
+
+  /* ---------------- Runway Dev preparation ---------------- */
+  const video = catalog.json?.integrations?.video || {};
+  check('video integration is wired to Runway Dev', video.provider === 'runway' && video.name === 'Runway Dev', `${video.provider}/${video.name}`);
+  check(
+    'catalog tells the operator the exact env var needed',
+    JSON.stringify(video.requiredEnv) === JSON.stringify(['RUNWAYML_API_SECRET']),
+    JSON.stringify(video.requiredEnv),
+  );
+  check(
+    'Runway Gen-4 is the only card enabled without an override',
+    JSON.stringify(video.enabledModels) === JSON.stringify(['runway-gen4']),
+    JSON.stringify(video.enabledModels),
+  );
+  check(
+    'all five model cards survive with their names intact',
+    JSON.stringify(catalog.json?.models?.map((model) => model.name)) ===
+      JSON.stringify(['Veo 3 Fast', 'Kling 2.1', 'Runway Gen-4', 'Luma Ray 2', 'Seedance 1.0']),
+    JSON.stringify(catalog.json?.models?.map((model) => model.name)),
+  );
+  check(
+    'displayed prices are unchanged',
+    JSON.stringify(catalog.json?.models?.map((model) => model.nairaPerSecond)) ===
+      JSON.stringify([420, 260, 330, 210, 150]),
+    JSON.stringify(catalog.json?.models?.map((model) => model.nairaPerSecond)),
+  );
+  check(
+    'every card states whether Runway Dev can render it',
+    (catalog.json?.models || []).every((model) => typeof model.providerAvailable === 'boolean'),
+    JSON.stringify((catalog.json?.models || []).map((model) => model.providerAvailable)),
+  );
+  check(
+    'the catalogue never leaks a provider secret',
+    !JSON.stringify(catalog.json).includes('sk-') &&
+      !('apiKey' in video) &&
+      !('secret' in video) &&
+      !('token' in video),
+    Object.keys(video).join(','),
   );
 
   /* ---------------- accounts & sessions ---------------- */
