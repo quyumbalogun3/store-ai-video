@@ -1,22 +1,27 @@
 /**
- * AI video provider adapter — Runway Dev.
+ * Multi-provider video registry (server-side only).
  *
- * Boundary: a generation record is created first, then submitted to Runway,
- * then polled and marked completed with a real video URL. The secret lives in
- * the server environment only (RUNWAYML_API_SECRET); nothing in this module is
- * imported by client code, and videoProviderStatus() returns a redacted shape
- * that is safe to serialise to the browser.
+ * Each studio card keeps its own name, vendor and Naira price, and is routed to
+ * the official API of the version printed on the card:
  *
- * Model routing is explicit: every studio card keeps its own name and price,
- * and is mapped (or deliberately left unmapped) to a Runway Dev model id. A
- * card that Runway does not serve is reported as unavailable instead of being
- * silently swapped for a different version.
+ *   veo-3-fast   -> Google Vertex AI     veo-3.0-fast-generate-001
+ *   kling-2-1    -> Kling API            kling-v2-1
+ *   runway-gen4  -> Runway Dev API       gen4_turbo
+ *   luma-ray-2   -> Luma API             ray-2
+ *   seedance-1   -> BytePlus ModelArk    seedance-1-0-pro-250528
  *
- * To connect: set RUNWAYML_API_SECRET in Settings -> Environment variables.
- * Optionally set RUNWAY_MODEL_MAP="veo-3-fast=veo3.1_fast,kling-2-1=kling3.0_standard"
- * to route a card to a Runway model without editing code.
+ * Two honesty rules live here:
+ *  - A card is never re-pointed at a different version to make it work. When a
+ *    provider does not serve the card's version, or cannot produce the duration
+ *    the customer bought, the job is refused with a reason instead of being
+ *    quietly downgraded.
+ *  - Nothing is marked queued/completed unless a provider really answered.
+ *
+ * Every credential is read from the server environment inside the adapters.
+ * videoProviderStatus() returns names, booleans and messages only — never a key.
  */
 import {
+  RUNWAY_DEFAULT_API_VERSION,
   RUNWAY_MODEL_IDS,
   RunwayError,
   createImageToVideoTask,
@@ -24,227 +29,513 @@ import {
   retrieveTask,
   runwayCredentials,
 } from './runway.js';
+import {
+  GOOGLE_PROVIDER_NAME,
+  GOOGLE_REQUIRED_ENV,
+  GOOGLE_OPTIONAL_ENV,
+  GOOGLE_VEO_MODEL_ID,
+  createVeoJob,
+  fetchVeoOperation,
+  googleCredentials,
+} from './providers/google.js';
+import {
+  KLING_MODEL_ID,
+  KLING_PROVIDER_NAME,
+  KLING_REQUIRED_ENV,
+  KLING_OPTIONAL_ENV,
+  createKlingJob,
+  fetchKlingTask,
+  klingCredentials,
+} from './providers/kling.js';
+import {
+  LUMA_MODEL_ID,
+  LUMA_PROVIDER_NAME,
+  LUMA_REQUIRED_ENV,
+  LUMA_OPTIONAL_ENV,
+  createLumaJob,
+  fetchLumaGeneration,
+  lumaCredentials,
+} from './providers/luma.js';
+import {
+  SEEDANCE_MODEL_ID,
+  SEEDANCE_PROVIDER_NAME,
+  SEEDANCE_REQUIRED_ENV,
+  SEEDANCE_OPTIONAL_ENV,
+  createSeedanceJob,
+  fetchSeedanceTask,
+  seedanceCredentials,
+} from './providers/seedance.js';
+import { imageParts } from './providers/base.js';
+import { MediaHostingError, hostImageForProvider, saveMediaBase64 } from '../media.js';
 
-export const PROVIDER_ID = 'runway';
-export const PROVIDER_NAME = 'Runway Dev';
+/** Kept for backwards compatibility with older imports. */
+export const PROVIDER_ID = 'multi-provider';
+export const PROVIDER_NAME = 'Official provider APIs';
 
 export class ProviderNotConnectedError extends Error {
-  constructor(message) {
+  constructor(message, { providerId = null, code = 'provider_not_connected' } = {}) {
     super(message);
     this.name = 'ProviderNotConnectedError';
-    this.code = 'video_provider_not_connected';
-    this.status = 503;
+    this.code = code;
+    this.providerId = providerId;
   }
 }
 
 export class ProviderModelUnavailableError extends Error {
-  constructor(message, { code = 'model_not_available_on_provider', available = [] } = {}) {
+  constructor(message, { providerId = null, code = 'provider_model_unavailable' } = {}) {
     super(message);
     this.name = 'ProviderModelUnavailableError';
     this.code = code;
-    this.status = 409;
-    this.available = available;
+    this.providerId = providerId;
   }
 }
 
-/** Our aspect ratios -> Runway's `ratio` strings. */
-const RATIO_MAP = { '16:9': '1280:720', '9:16': '720:1280', '1:1': '960:960' };
+/* ------------------------------------------------------------------ */
+/* adapters                                                           */
+/* ------------------------------------------------------------------ */
 
-/**
- * Studio card id -> Runway Dev model. `enabled: false` means the card is kept
- * in the UI but cannot be submitted yet, because Runway does not serve that
- * exact version (or serves it under a different name/version).
- */
-export const MODEL_ROUTES = {
-  'runway-gen4': {
-    providerModel: 'gen4_turbo',
-    providerLabel: 'Gen-4 Turbo',
-    durations: [5, 10],
-    enabled: true,
-    note: null,
+function runwayRatio(aspectRatio) {
+  if (aspectRatio === '9:16') return '720:1280';
+  if (aspectRatio === '1:1') return '960:960';
+  return '1280:720';
+}
+
+function plainRatio(aspectRatio) {
+  return aspectRatio === '9:16' || aspectRatio === '1:1' ? aspectRatio : '16:9';
+}
+
+export const PROVIDERS = {
+  google: {
+    id: 'google',
+    name: GOOGLE_PROVIDER_NAME,
+    model: GOOGLE_VEO_MODEL_ID,
+    requiredEnv: GOOGLE_REQUIRED_ENV,
+    optionalEnv: GOOGLE_OPTIONAL_ENV,
+    imageTransport: 'base64',
+    credentials: googleCredentials,
+    async submit({ credentials, generation, image }) {
+      return createVeoJob({
+        credentials,
+        promptText: generation.prompt,
+        image,
+        durationSeconds: generation.durationSeconds,
+        aspectRatio: plainRatio(generation.aspectRatio),
+      });
+    },
+    async poll({ credentials, generation }) {
+      const { normalized } = await fetchVeoOperation({
+        credentials,
+        operationName: generation.providerTaskId,
+      });
+      return normalized;
+    },
   },
-  'veo-3-fast': {
-    providerModel: 'veo3.1_fast',
-    providerLabel: 'Veo 3.1 Fast',
-    durations: [4, 6, 8],
-    enabled: false,
-    note: 'Runway Dev serves Veo 3.1 Fast (veo3.1_fast) at 4, 6 or 8 seconds. The card is labelled Veo 3 Fast at 5/10 seconds — confirm the version and duration change before enabling.',
-    available: ['veo3.1', 'veo3.1_fast'],
+
+  kling: {
+    id: 'kling',
+    name: KLING_PROVIDER_NAME,
+    model: KLING_MODEL_ID,
+    requiredEnv: KLING_REQUIRED_ENV,
+    optionalEnv: KLING_OPTIONAL_ENV,
+    imageTransport: 'base64',
+    credentials: klingCredentials,
+    async submit({ credentials, generation, image }) {
+      return createKlingJob({
+        credentials,
+        promptText: generation.prompt,
+        image,
+        durationSeconds: generation.durationSeconds,
+      });
+    },
+    async poll({ credentials, generation }) {
+      const { normalized } = await fetchKlingTask({
+        credentials,
+        taskId: generation.providerTaskId,
+      });
+      return normalized;
+    },
   },
-  'kling-2-1': {
-    providerModel: null,
-    providerLabel: null,
-    durations: [],
-    enabled: false,
-    note: 'Kling 2.1 is not served by Runway Dev. Its catalogue has Kling 2.5 Turbo Pro and Kling 3.0 Standard/Pro/4K.',
-    available: ['kling2.5_turbo_pro', 'kling3.0_standard', 'kling3.0_pro', 'kling3.0_4k'],
+
+  runway: {
+    id: 'runway',
+    name: 'Runway Dev',
+    model: 'gen4_turbo',
+    requiredEnv: ['RUNWAYML_API_SECRET'],
+    optionalEnv: ['RUNWAY_API_VERSION', 'RUNWAY_API_BASE_URL'],
+    imageTransport: 'dataUrl',
+    credentials: runwayCredentials,
+    async submit({ credentials, route, generation }) {
+      return createImageToVideoTask({
+        credentials,
+        model: route.providerModel,
+        /* Runway accepts the data: URI directly. */
+        promptImage: generation.imageDataUrl,
+        promptText: generation.prompt,
+        ratio: runwayRatio(generation.aspectRatio),
+        durationSeconds: generation.durationSeconds,
+      });
+    },
+    async poll({ credentials, generation }) {
+      const { normalized } = await retrieveTask({
+        credentials,
+        taskId: generation.providerTaskId,
+      });
+      return normalized;
+    },
   },
-  'luma-ray-2': {
-    providerModel: null,
-    providerLabel: null,
-    durations: [],
-    enabled: false,
-    note: 'Luma is not in the Runway Dev catalogue, so this card cannot render through Runway.',
-    available: [],
+
+  luma: {
+    id: 'luma',
+    name: LUMA_PROVIDER_NAME,
+    model: LUMA_MODEL_ID,
+    requiredEnv: LUMA_REQUIRED_ENV,
+    optionalEnv: LUMA_OPTIONAL_ENV,
+    /* Luma fetches the frame itself, so it must be a public URL. */
+    imageTransport: 'publicUrl',
+    credentials: lumaCredentials,
+    async submit({ credentials, generation, image }) {
+      return createLumaJob({
+        credentials,
+        promptText: generation.prompt,
+        imageUrl: image.publicUrl,
+        durationSeconds: generation.durationSeconds,
+        aspectRatio: plainRatio(generation.aspectRatio),
+      });
+    },
+    async poll({ credentials, generation }) {
+      const { normalized } = await fetchLumaGeneration({
+        credentials,
+        generationId: generation.providerTaskId,
+      });
+      return normalized;
+    },
   },
-  'seedance-1': {
-    providerModel: null,
-    providerLabel: null,
-    durations: [],
-    enabled: false,
-    note: 'Seedance 1.0 is not served by Runway Dev. Its catalogue has the Seedance 2.0 and 2.5 families.',
-    available: ['seedance2', 'seedance2_fast', 'seedance2_mini', 'seedance2_5', 'seedance2_5_flash'],
+
+  byteplus: {
+    id: 'byteplus',
+    name: SEEDANCE_PROVIDER_NAME,
+    model: SEEDANCE_MODEL_ID,
+    requiredEnv: SEEDANCE_REQUIRED_ENV,
+    optionalEnv: SEEDANCE_OPTIONAL_ENV,
+    imageTransport: 'dataUrl',
+    credentials: seedanceCredentials,
+    async submit({ credentials, generation, image }) {
+      return createSeedanceJob({
+        credentials,
+        promptText: generation.prompt,
+        image,
+        durationSeconds: generation.durationSeconds,
+        aspectRatio: plainRatio(generation.aspectRatio),
+      });
+    },
+    async poll({ credentials, generation }) {
+      const { normalized } = await fetchSeedanceTask({
+        credentials,
+        taskId: generation.providerTaskId,
+      });
+      return normalized;
+    },
   },
 };
 
-/** Optional env override, validated against the known Runway model ids. */
-function envOverrides() {
-  const raw = (process.env.RUNWAY_MODEL_MAP || '').trim();
-  if (!raw) return { routes: {}, invalid: [] };
-  const routes = {};
-  const invalid = [];
-  for (const pair of raw.split(',')) {
-    const [cardId, providerModel] = pair.split('=').map((part) => (part || '').trim());
-    if (!cardId || !providerModel) continue;
-    if (!RUNWAY_MODEL_IDS.includes(providerModel)) {
-      invalid.push(`${cardId}=${providerModel}`);
-      continue;
-    }
-    routes[cardId] = { providerModel, source: 'RUNWAY_MODEL_MAP' };
-  }
-  return { routes, invalid };
+/* ------------------------------------------------------------------ */
+/* card -> provider routing                                           */
+/* ------------------------------------------------------------------ */
+
+export const MODEL_ROUTES = {
+  'veo-3-fast': {
+    providerId: 'google',
+    providerModel: GOOGLE_VEO_MODEL_ID,
+    providerLabel: 'Veo 3 Fast',
+    /*
+     * Vertex AI renders Veo 3 Fast at 4, 6 or 8 seconds. The studio sells 5 and
+     * 10 seconds on this card, so it stays unavailable until that is settled —
+     * Google's newer veo-3.1 ids are a different version and are not swapped in.
+     */
+    enabled: false,
+    durations: [4, 6, 8],
+    available: ['veo-3.0-fast-generate-001', 'veo-3.0-generate-001', 'veo-3.1-fast-generate-001'],
+    note:
+      'Google Vertex AI renders Veo 3 Fast at 4, 6 or 8 seconds, and this card sells 5 and 10 seconds. It stays unavailable until you approve an 8-second option for it; the newer veo-3.1 models are a different version and are not substituted automatically.',
+  },
+  'kling-2-1': {
+    providerId: 'kling',
+    providerModel: KLING_MODEL_ID,
+    providerLabel: 'Kling 2.1',
+    enabled: true,
+    durations: [5, 10],
+    available: ['kling-v2-1', 'kling-v2-1-master'],
+    note: null,
+  },
+  'runway-gen4': {
+    providerId: 'runway',
+    providerModel: 'gen4_turbo',
+    providerLabel: 'Runway Gen-4 Turbo',
+    enabled: true,
+    durations: [5, 10],
+    available: RUNWAY_MODEL_IDS,
+    note: null,
+  },
+  'luma-ray-2': {
+    providerId: 'luma',
+    providerModel: LUMA_MODEL_ID,
+    providerLabel: 'Luma Ray 2',
+    enabled: true,
+    /*
+     * Ray 2 renders 5 or 9 seconds. The 10-second option on this card is
+     * refused rather than trimmed to 9.
+     */
+    durations: [5],
+    available: ['ray-2', 'ray-flash-2'],
+    note:
+      'Luma Ray 2 renders 5 or 9 second clips, so the 10-second option is refused for this card instead of being trimmed. Luma also needs PUBLIC_BASE_URL so the uploaded frame can be hosted for it.',
+  },
+  'seedance-1': {
+    providerId: 'byteplus',
+    providerModel: SEEDANCE_MODEL_ID,
+    providerLabel: 'Seedance 1.0 Pro',
+    enabled: true,
+    durations: [5, 10],
+    available: ['seedance-1-0-pro-250528', 'seedance-1-0-lite-i2v-250428'],
+    note: null,
+  },
+};
+
+/* ------------------------------------------------------------------ */
+/* public (redacted) status                                           */
+/* ------------------------------------------------------------------ */
+
+function missingEnvFor(requiredEnv) {
+  return requiredEnv.filter((name) => !String(process.env[name] || '').trim());
 }
 
-/** Resolves one studio card to its Runway route (env override wins). */
-export function resolveRoute(modelId) {
-  const base = MODEL_ROUTES[modelId];
-  if (!base) return null;
-  const override = envOverrides().routes[modelId];
-  if (!override) return { modelId, ...base };
+function providerStatus(providerId) {
+  const provider = PROVIDERS[providerId];
+  const credentials = provider.credentials();
+  const missingEnv = missingEnvFor(provider.requiredEnv);
+  return {
+    id: provider.id,
+    name: provider.name,
+    model: provider.model,
+    configured: Boolean(credentials.configured),
+    keySource: credentials.keySource || null,
+    requiredEnv: provider.requiredEnv,
+    optionalEnv: provider.optionalEnv,
+    missingEnv,
+    imageTransport: provider.imageTransport,
+    note: credentials.configured
+      ? null
+      : `${provider.name} is not configured yet. Add ${provider.requiredEnv.join(' + ')} in Settings → Environment variables.`,
+  };
+}
 
-  const durations = base.enabled ? base.durations : [5, 10];
+export function resolveRoute(modelId) {
+  const route = MODEL_ROUTES[modelId];
+  if (!route) return null;
+  const provider = PROVIDERS[route.providerId];
+  const credentials = provider.credentials();
   return {
     modelId,
-    ...base,
-    providerModel: override.providerModel,
-    providerLabel: override.providerModel,
-    enabled: true,
-    overridden: true,
-    durations,
-    note: base.note ? `${base.note} Overridden by RUNWAY_MODEL_MAP to ${override.providerModel}.` : null,
+    enabled: route.enabled !== false,
+    providerId: provider.id,
+    providerName: provider.name,
+    providerModel: route.providerModel,
+    providerLabel: route.providerLabel || route.providerModel,
+    durations: route.durations || null,
+    available: route.available || [],
+    note: route.note || null,
+    configured: Boolean(credentials.configured),
+    requiredEnv: provider.requiredEnv,
   };
 }
 
 export function isModelEnabled(modelId) {
-  const route = resolveRoute(modelId);
-  return Boolean(route?.enabled && route.providerModel);
+  return Boolean(resolveRoute(modelId)?.enabled);
 }
 
-/**
- * Redacted integration state for the browser. Never includes the secret.
- */
+export function isProviderConfigured(providerId) {
+  const provider = PROVIDERS[providerId];
+  if (!provider) return false;
+  return Boolean(provider.credentials().configured);
+}
+
+/** True when the provider that owns this job's card is ready to be polled. */
+export function providerConfiguredForGeneration(generation) {
+  const providerId =
+    generation?.providerId || MODEL_ROUTES[generation?.modelId]?.providerId || null;
+  return isProviderConfigured(providerId);
+}
+
 export function videoProviderStatus() {
-  const credentials = runwayCredentials();
-  const overrides = envOverrides();
-  const models = Object.keys(MODEL_ROUTES).map((modelId) => {
-    const route = resolveRoute(modelId);
+  const providers = {};
+  for (const id of Object.keys(PROVIDERS)) providers[id] = providerStatus(id);
+
+  const configuredProviders = Object.values(providers)
+    .filter((provider) => provider.configured)
+    .map((provider) => provider.id);
+
+  const models = Object.entries(MODEL_ROUTES).map(([modelId, route]) => {
+    const provider = providers[route.providerId];
+    const ready = route.enabled !== false && provider.configured;
     return {
       modelId,
-      enabled: Boolean(route.enabled && route.providerModel),
+      providerId: route.providerId,
+      providerName: provider.name,
       providerModel: route.providerModel,
-      providerLabel: route.providerLabel,
-      durations: route.durations,
-      note: route.note,
-      available: route.available || [],
+      providerLabel: route.providerLabel || route.providerModel,
+      durations: route.durations || null,
+      enabled: route.enabled !== false,
+      configured: provider.configured,
+      ready,
+      reason: ready
+        ? null
+        : route.enabled === false
+          ? route.note
+          : `Add ${provider.requiredEnv.join(' + ')} to enable ${provider.name}.`,
     };
   });
-  const enabledModels = models.filter((model) => model.enabled).map((model) => model.modelId);
+
+  const waiting = Object.values(providers)
+    .filter((provider) => !provider.configured)
+    .map((provider) => provider.name);
+
+  const note =
+    configuredProviders.length === 0
+      ? `No video provider is connected yet. Add ${[...new Set(models.map((model) => providers[model.providerId].requiredEnv).flat())].join(', ')} on the server. Jobs are saved without being sent anywhere until then.`
+      : waiting.length === 0
+        ? `Connected to ${configuredProviders.length} providers. Cards still marked unavailable have a version or duration their provider cannot serve.`
+        : `Connected to ${Object.values(providers)
+            .filter((provider) => provider.configured)
+            .map((provider) => provider.name)
+            .join(', ')}. Waiting on ${waiting.join(', ')}.`;
 
   return {
     provider: PROVIDER_ID,
     name: PROVIDER_NAME,
-    /* connected === "a key is present"; it does not prove the key is valid. */
-    connected: credentials.configured,
-    configured: credentials.configured,
-    keySource: credentials.keySource,
-    apiVersion: credentials.apiVersion,
-    baseUrl: credentials.baseUrl,
-    requiredEnv: ['RUNWAYML_API_SECRET'],
-    optionalEnv: ['RUNWAY_API_KEY', 'RUNWAY_MODEL_MAP', 'RUNWAY_API_BASE_URL', 'RUNWAY_API_VERSION'],
-    enabledModels,
+    connected: configuredProviders.length > 0,
+    configuredProviders,
+    providers,
     models,
-    invalidOverrides: overrides.invalid,
-    note: credentials.configured
-      ? 'Runway Dev is configured on the server. A job is only marked completed when Runway returns a video file.'
-      : 'Runway Dev is not configured. Add RUNWAYML_API_SECRET to the server environment to enable real rendering; until then jobs are saved as "awaiting provider" and nothing is charged.',
+    readyModels: models.filter((model) => model.ready).map((model) => model.modelId),
+    unavailableModels: models
+      .filter((model) => !model.ready)
+      .map((model) => ({ modelId: model.modelId, reason: model.reason })),
+    requiredEnv: [...new Set(Object.values(providers).flatMap((provider) => provider.requiredEnv))],
+    optionalEnv: [...new Set(Object.values(providers).flatMap((provider) => provider.optionalEnv))],
+    apiVersion: RUNWAY_DEFAULT_API_VERSION,
+    note,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* job boundary                                                       */
+/* ------------------------------------------------------------------ */
+
+function durationRefusal(route, provider, durationSeconds) {
+  const served = route.durations || [];
+  if (!served.length || served.includes(durationSeconds)) return null;
+  return `${route.providerLabel} on ${provider.name} renders ${served
+    .map((seconds) => `${seconds}`)
+    .join(' or ')} second clips. A ${durationSeconds}-second order is refused rather than trimmed.`;
+}
+
+/**
+ * Submits one generation to the provider that owns its card. Returns the real
+ * provider task id, or throws so the caller records an honest status.
+ */
+export async function submitVideoJob({ generation, model }) {
+  const route = resolveRoute(generation?.modelId || model?.id);
+  if (!route) {
+    throw new ProviderModelUnavailableError(
+      'This card has no provider route configured, so the job was not sent anywhere.',
+      { code: 'provider_route_missing' },
+    );
+  }
+
+  const provider = PROVIDERS[route.providerId];
+  const credentials = provider.credentials();
+
+  if (!credentials.configured) {
+    throw new ProviderNotConnectedError(
+      `${provider.name} is not connected yet. Add ${provider.requiredEnv.join(' + ')} in Settings → Environment variables, then generate again.`,
+      { providerId: provider.id, code: `${provider.id}_not_connected` },
+    );
+  }
+
+  if (!route.enabled) {
+    throw new ProviderModelUnavailableError(route.note || `${route.providerModel} is unavailable.`, {
+      providerId: provider.id,
+    });
+  }
+
+  const refusal = durationRefusal(route, provider, generation.durationSeconds);
+  if (refusal) {
+    throw new ProviderModelUnavailableError(refusal, {
+      providerId: provider.id,
+      code: 'provider_duration_unsupported',
+    });
+  }
+
+  const parts = imageParts(generation.imageDataUrl);
+  const image = { dataUrl: generation.imageDataUrl, ...(parts || {}) };
+
+  if (provider.imageTransport === 'publicUrl') {
+    try {
+      image.publicUrl = await hostImageForProvider(generation);
+    } catch (error) {
+      if (error instanceof MediaHostingError) {
+        throw new ProviderNotConnectedError(error.message, {
+          providerId: provider.id,
+          code: error.code,
+        });
+      }
+      throw error;
+    }
+  }
+
+  const job = await provider.submit({ credentials, route, generation, image });
+
+  return {
+    providerTaskId: job.providerTaskId,
+    providerId: provider.id,
+    providerName: provider.name,
+    providerModel: route.providerModel,
+    providerLabel: route.providerLabel,
   };
 }
 
 /**
- * Submits a generation to Runway. Returns the provider task id plus the
- * normalised first status. Throws honest, typed errors otherwise.
+ * Polls the provider that owns the job. Google hands back the finished file as
+ * base64, which is written to the media store so the browser gets a real URL.
  */
-export async function submitVideoJob({ generation, model }) {
-  const credentials = runwayCredentials();
-  if (!credentials.configured) {
-    throw new ProviderNotConnectedError(
-      'Video rendering is not connected yet. Add RUNWAYML_API_SECRET on the server, then try again. Your job was saved and no charge was made.',
-    );
-  }
-
-  const route = resolveRoute(generation.modelId);
-  if (!route) {
-    throw new ProviderModelUnavailableError(`Unknown model "${generation.modelId}".`, {
-      code: 'unknown_model',
-    });
-  }
-  if (!route.enabled || !route.providerModel) {
-    throw new ProviderModelUnavailableError(
-      `${model?.name || generation.modelId} cannot be rendered yet: ${route.note || 'no Runway Dev model is mapped to this card.'}`,
-      { available: route.available || [] },
-    );
-  }
-  if (Array.isArray(route.durations) && route.durations.length && !route.durations.includes(generation.durationSeconds)) {
-    throw new ProviderModelUnavailableError(
-      `${model?.name || generation.modelId} renders at ${route.durations.join(' or ')} seconds on Runway Dev, not ${generation.durationSeconds}.`,
-      { code: 'duration_not_supported_by_provider' },
-    );
-  }
-
-  const ratio = RATIO_MAP[generation.aspectRatio] || RATIO_MAP['16:9'];
-  const { providerTaskId } = await createImageToVideoTask({
-    credentials,
-    model: route.providerModel,
-    promptImage: generation.imageDataUrl,
-    promptText: generation.prompt,
-    ratio,
-    durationSeconds: generation.durationSeconds,
-  });
-
-  return {
-    providerTaskId,
-    providerModel: route.providerModel,
-    ratio,
-    status: 'queued',
-  };
-}
-
-/** Refreshes one generation from Runway and returns the normalised status. */
 export async function fetchJobStatus(generation) {
-  const credentials = runwayCredentials();
-  if (!credentials.configured) {
-    throw new ProviderNotConnectedError('Runway Dev is not configured on the server.');
-  }
-  if (!generation.providerTaskId) {
-    throw new ProviderModelUnavailableError('This job has no Runway task id yet.', {
-      code: 'no_provider_task',
+  const providerId =
+    generation?.providerId || MODEL_ROUTES[generation?.modelId]?.providerId || null;
+  const provider = PROVIDERS[providerId];
+
+  if (!provider) {
+    throw new ProviderNotConnectedError('This job has no provider route recorded.', {
+      code: 'provider_route_missing',
     });
   }
-  const { normalized, task } = await retrieveTask({
-    credentials,
-    taskId: generation.providerTaskId,
-  });
-  return { ...normalized, providerStatus: normalized.providerStatus, taskId: task?.id || generation.providerTaskId };
+  if (!provider.credentials().configured) {
+    throw new ProviderNotConnectedError(
+      `${provider.name} is not connected, so this job cannot be refreshed.`,
+      { providerId, code: `${providerId}_not_connected` },
+    );
+  }
+
+  const normalized = await provider.poll({ credentials: provider.credentials(), generation });
+
+  if (normalized?.status === 'completed' && !normalized.videoUrl && normalized.videoBase64) {
+    const relative = await saveMediaBase64(
+      normalized.videoBase64,
+      normalized.videoMimeType || 'video/mp4',
+    );
+    return { ...normalized, videoUrl: relative, videoBase64: null };
+  }
+
+  return normalized;
 }
 
-export { RunwayError, normalizeTask };
+export { RunwayError };

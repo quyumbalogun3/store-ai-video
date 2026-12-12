@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { api } from './api.js';
+import { mediaRouter } from './media.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3001;
@@ -21,6 +22,7 @@ app.use((req, res, next) => {
   next();
 });
 
+app.use('/media', mediaRouter());
 app.use('/api', api);
 app.use('/api', (req, res) => {
   res.status(404).json({ error: 'not_found', message: 'Unknown API route.' });
