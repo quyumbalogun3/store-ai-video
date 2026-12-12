@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { api } from './api.js';
 import { getRepo } from './db/index.js';
+import { runMigrations } from './db/migrate.js';
 import { DbUnavailableError } from './db/errors.js';
 import { mediaRouter } from './media.js';
 import { getStorage } from './storage/index.js';
@@ -101,6 +102,37 @@ const repo = getRepo();
 let dbHealth;
 try {
   dbHealth = await repo.init();
+
+  /*
+   * Apply pending migrations with the project's runner. Only the running app
+   * receives the database credentials, so boot is where the schema gets created.
+   * The runner takes an advisory lock, records applied versions and is safe to
+   * repeat on every restart.
+   */
+  if (dbHealth.mode === 'supabase' && dbHealth.connected) {
+    const migration = await runMigrations();
+    if (!migration.ok) {
+      console.warn(`[server] migrations: ${migration.error}`);
+    } else {
+      console.log(
+        `[server] migrations: applied ${migration.applied.length}, already applied ${migration.skipped.length}`,
+      );
+      if (migration.schema) {
+        const tables = Object.entries(migration.schema.tables)
+          .map(([name, info]) => `${name}${info.exists ? '' : ' (MISSING)'}`)
+          .join(', ');
+        console.log(`[server] tables: ${tables}`);
+        console.log(
+          `[server] row level security: ${migration.schema.rls.ok ? 'enabled on every user table' : `MISSING on ${migration.schema.rls.missing.join(', ')}`}`,
+        );
+        dbHealth = {
+          ...dbHealth,
+          schemaReady: migration.schema.ready,
+          schema: migration.schema,
+        };
+      }
+    }
+  }
 } catch (error) {
   /*
    * A configured database that cannot be reached must not take the whole site
