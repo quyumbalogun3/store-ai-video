@@ -48,20 +48,32 @@ export function createLocalStorage({ rootDir = null, signingSecret = null } = {}
       };
     },
 
-    async putObject({ key, body }) {
+    async putObject({ key, body, contentType = 'application/octet-stream' }) {
       const target = resolveKey(key);
       await fs.mkdir(path.dirname(target), { recursive: true });
       await fs.writeFile(target, body);
+      /* Sidecar metadata so downloads keep the real content type. */
+      await fs.writeFile(`${target}.meta.json`, JSON.stringify({ contentType }), 'utf8');
       return { key };
     },
 
     async getObject({ key }) {
-      return { body: await fs.readFile(resolveKey(key)), contentType: 'application/octet-stream' };
+      const target = resolveKey(key);
+      const body = await fs.readFile(target);
+      let contentType = 'application/octet-stream';
+      try {
+        const meta = JSON.parse(await fs.readFile(`${target}.meta.json`, 'utf8'));
+        if (typeof meta?.contentType === 'string') contentType = meta.contentType;
+      } catch {
+        /* metadata missing — fall back to a generic binary type */
+      }
+      return { body, contentType };
     },
 
     async deleteObject({ key }) {
       try {
         await fs.unlink(resolveKey(key));
+        await fs.unlink(`${resolveKey(key)}.meta.json`).catch(() => {});
         return true;
       } catch (error) {
         if (error.code === 'ENOENT') return false;
