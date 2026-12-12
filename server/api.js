@@ -17,7 +17,14 @@ import {
   getModel,
 } from './models.js';
 import { PaymentNotConnectedError, initiateTopUp, paymentStatus } from './services/payments.js';
-import { submitVideoJob, videoProviderStatus } from './services/videoProviders.js';
+import {
+  ProviderModelUnavailableError,
+  ProviderNotConnectedError,
+  fetchJobStatus,
+  resolveRoute,
+  submitVideoJob,
+  videoProviderStatus,
+} from './services/videoProviders.js';
 
 export const api = express.Router();
 
@@ -347,6 +354,7 @@ api.post('/generations', requireAuth, async (req, res, next) => {
       });
     }
 
+    const route = resolveRoute(model.id);
     const generation = {
       id: crypto.randomUUID(),
       userId: req.user.id,
@@ -360,29 +368,40 @@ api.post('/generations', requireAuth, async (req, res, next) => {
       status: 'awaiting_provider',
       estimatedCostKobo: estimateCostKobo(model, durationSeconds),
       videoUrl: null,
-      providerJobId: null,
-      message:
-        'Saved. Video rendering is not connected to an AI provider yet, so no video was generated and nothing was charged.',
+      providerTaskId: null,
+      providerModel: route?.providerModel || null,
+      providerStatus: null,
+      progress: null,
+      failure: null,
+      failureCode: null,
+      submittedAt: null,
+      completedAt: null,
+      message: '',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
 
-    // The provider boundary is real: when a provider is configured this call is
-    // where the job would be submitted. Until then it reports not-connected.
+    // Real provider boundary. Nothing is charged and no status is invented: the
+    // job becomes "queued" only once Runway returns a task id, and becomes
+    // "completed" only when Runway returns an actual video file.
     try {
-      const job = await submitVideoJob({
-        generation,
-        apiKey: process.env.AI_VIDEO_API_KEY,
-        provider: process.env.AI_VIDEO_PROVIDER,
-      });
+      const job = await submitVideoJob({ generation, model });
       generation.status = 'queued';
-      generation.providerJobId = job?.id || null;
-      generation.message = 'Job submitted to the video provider.';
+      generation.providerTaskId = job.providerTaskId;
+      generation.providerModel = job.providerModel;
+      generation.submittedAt = new Date().toISOString();
+      generation.message = `Submitted to Runway Dev (${job.providerModel}). We keep checking its status until the clip is ready.`;
     } catch (error) {
-      generation.status = 'awaiting_provider';
-      generation.message =
-        error?.message ||
-        'Video rendering is not connected yet. Your job was saved with no charge.';
+      if (error instanceof ProviderNotConnectedError || error instanceof ProviderModelUnavailableError) {
+        generation.status = 'awaiting_provider';
+        generation.failureCode = error.code;
+        generation.message = error.message;
+      } else {
+        generation.status = 'failed';
+        generation.failureCode = error?.code || 'provider_error';
+        generation.failure = error?.message || 'The video provider could not accept this job.';
+        generation.message = generation.failure;
+      }
     }
 
     await mutate((store) => {
