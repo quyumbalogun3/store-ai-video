@@ -10,6 +10,7 @@ import {
   userInsert,
 } from './mappers.js';
 import { UUID_RE, insertSql, selectSql, updateSql } from './sql.js';
+import { createSchemaInspector } from './schema.js';
 
 /**
  * Supabase PostgreSQL repository.
@@ -22,7 +23,7 @@ import { UUID_RE, insertSql, selectSql, updateSql } from './sql.js';
  */
 
 const MIGRATION_HINT =
-  'Create the tables first: run `npm run db:migrate` with SUPABASE_DB_URL set, or paste server/db/migrations/0001_init.sql into the Supabase SQL editor.';
+  'Create the tables first: run `npm run db:migrate` with DATABASE_URL set, or paste server/db/migrations/0001_init.sql into the Supabase SQL editor.';
 
 const UNAVAILABLE_CODES = new Set([
   'ECONNREFUSED',
@@ -50,7 +51,7 @@ function translate(error) {
     return new DbConflictError('That record already exists.', { code: 'conflict' });
   }
   if (UNAVAILABLE_CODES.has(code)) {
-    const hint = code === '42P01' ? MIGRATION_HINT : 'Check SUPABASE_DB_URL and that the database is reachable.';
+    const hint = code === '42P01' ? MIGRATION_HINT : 'Check DATABASE_URL and that the database is reachable.';
     return new DbUnavailableError(`The database is not available (${code || 'connection error'}).`, {
       hint,
       cause: error,
@@ -58,14 +59,14 @@ function translate(error) {
   }
   if (/timeout/i.test(error?.message ?? '')) {
     return new DbUnavailableError('The database did not respond in time.', {
-      hint: 'Check SUPABASE_DB_URL, the pooler port (6543) and project status.',
+      hint: 'Check DATABASE_URL, the pooler port (5432) and project status.',
       cause: error,
     });
   }
   return error;
 }
 
-export function createPostgresRepo({ connectionString, label = 'supabase' } = {}) {
+export function createPostgresRepo({ connectionString, label = 'supabase', ssl: sslConfig = undefined } = {}) {
   let pool = null;
   let PoolCtor = null;
   let lastError = null;
@@ -95,9 +96,9 @@ export function createPostgresRepo({ connectionString, label = 'supabase' } = {}
       idleTimeoutMillis: 15000,
       connectionTimeoutMillis: 8000,
       allowExitOnIdle: true,
-      // Supabase terminates TLS with its own CA; the pooler URL is used
-      // server-side only, so verification is relaxed for the managed endpoint.
-      ssl: isLocal ? undefined : { rejectUnauthorized: false },
+      // TLS comes from server/db/config.js: pinned to the Supabase CA when one is
+      // supplied, otherwise encrypted without pinning the managed pooler chain.
+      ssl: sslConfig === false ? undefined : sslConfig ?? (isLocal ? undefined : { rejectUnauthorized: false }),
       options: '-c statement_timeout=8000',
     });
     pool.on('error', (error) => {
@@ -116,20 +117,19 @@ export function createPostgresRepo({ connectionString, label = 'supabase' } = {}
     }
   }
 
-  async function schemaReady() {
+  const describeSchema = createSchemaInspector((text, params) => run(text, params));
+
+  async function schemaState() {
     try {
-      const { rows } = await run(
-        `select to_regclass('public.profiles') as profiles,
-                to_regclass('public.generations') as generations,
-                to_regclass('public.media_files') as media_files,
-                to_regclass('public.wallet_transactions') as wallet_transactions,
-                to_regclass('public.sessions') as sessions`,
-      );
-      const row = rows[0] ?? {};
-      return Boolean(row.profiles && row.generations && row.media_files && row.wallet_transactions && row.sessions);
+      return await describeSchema();
     } catch {
-      return false;
+      return null;
     }
+  }
+
+  async function schemaReady() {
+    const schema = await schemaState();
+    return schema?.ready === true;
   }
 
   const repo = {
@@ -139,9 +139,10 @@ export function createPostgresRepo({ connectionString, label = 'supabase' } = {}
 
     async init() {
       await run('select 1');
-      const ready = await schemaReady();
+      const schema = await schemaState();
+      const ready = schema?.ready === true;
       if (!ready) console.warn(`[db] connected, but tables are missing. ${MIGRATION_HINT}`);
-      return { ...(await repo.health()), schemaReady: ready };
+      return { ...(await repo.health()), schemaReady: ready, schema };
     },
 
     async close() {
@@ -155,13 +156,15 @@ export function createPostgresRepo({ connectionString, label = 'supabase' } = {}
     async health() {
       try {
         await run('select 1');
-        const ready = await schemaReady();
+        const schema = await schemaState();
+        const ready = schema?.ready === true;
         return {
           mode: label,
           driver: 'postgres',
           configured: true,
           connected: true,
           schemaReady: ready,
+          schema,
           persistence: 'permanent',
           missing: [],
           error: null,
@@ -174,10 +177,11 @@ export function createPostgresRepo({ connectionString, label = 'supabase' } = {}
           configured: true,
           connected: false,
           schemaReady: false,
+          schema: null,
           persistence: 'permanent',
           missing: [],
           error: error.message,
-          note: error.hint ?? 'Check SUPABASE_DB_URL.',
+          note: error.hint ?? 'Check DATABASE_URL (or SUPABASE_DB_URL).',
         };
       }
     },
