@@ -13,7 +13,9 @@ import {
   CURRENCY,
   DURATIONS,
   MODELS,
+  durationsFor,
   estimateCostKobo,
+  formatDurations,
   getModel,
 } from './models.js';
 import { PaymentNotConnectedError, initiateTopUp, paymentStatus } from './services/payments.js';
@@ -438,10 +440,17 @@ api.post('/generations', requireAuth, async (req, res, next) => {
     if (!model) {
       return res.status(400).json({ error: 'invalid_model', message: 'Choose a supported AI model.' });
     }
-    if (!DURATIONS.includes(durationSeconds) || durationSeconds > model.maxDuration) {
+    /*
+     * Durations belong to the chosen card: Veo 3 Fast renders 8 s, Luma Ray 2
+     * renders 5 s or 9 s, and Kling, Runway and Seedance render 5 s or 10 s.
+     * An unsupported length is refused with that card's real options — it is
+     * never silently shortened or replaced with a different length.
+     */
+    const allowedDurations = durationsFor(model);
+    if (!allowedDurations.includes(durationSeconds)) {
       return res.status(400).json({
         error: 'invalid_duration',
-        message: `Choose ${DURATIONS.join(' or ')} seconds for ${model.name}.`,
+        message: `Choose ${formatDurations(allowedDurations)} for ${model.name}.`,
       });
     }
     if (!/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(imageDataUrl)) {
