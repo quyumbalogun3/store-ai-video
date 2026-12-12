@@ -225,6 +225,37 @@ dd {
   opacity: 0;
 }
 
+/* Secondary picker: opens Android's document picker (My Files) when the system
+   photo picker behind accept="image/*" is unavailable. */
+.upload-alt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.upload-alt .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.upload-alt .field-hint {
+  margin: 0;
+  font-size: 12px;
+}
+
+.upload-notice {
+  margin-top: 14px;
+}
+
+.upload-notice .btn {
+  margin-top: 10px;
+}
+
 label.dropzone,
 label.btn {
   cursor: pointer;
