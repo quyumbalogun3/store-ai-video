@@ -430,10 +430,19 @@ try {
   );
   check('status reports which providers are connected', status.connected === true && status.providers.byteplus.configured === true);
   check('status names the env var that supplied each key', status.providers.luma.keySource === 'LUMA_API_KEY', status.providers.luma.keySource);
-  check('status lists the cards still held back', JSON.stringify(status.unavailableModels) === JSON.stringify([]), JSON.stringify(status.unavailableModels));
+  check(
+    'the only card still held back is the one whose key is missing',
+    JSON.stringify(status.unavailableModels.map((entry) => entry.modelId)) === JSON.stringify(['veo-3-fast']),
+    JSON.stringify(status.unavailableModels),
+  );
+  check(
+    'no card is held back over a duration its provider cannot serve',
+    status.unavailableModels.every((entry) => !/second|duration/i.test(entry.reason || '')),
+    JSON.stringify(status.unavailableModels),
+  );
   check(
     'status lists the cards ready to render',
-    JSON.stringify(status.readyModels) === JSON.stringify(['veo-3-fast', 'kling-2-1', 'runway-gen4', 'luma-ray-2', 'seedance-1']),
+    JSON.stringify(status.readyModels) === JSON.stringify(['kling-2-1', 'runway-gen4', 'luma-ray-2', 'seedance-1']),
     JSON.stringify(status.readyModels),
   );
 } catch (error) {
