@@ -3,7 +3,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { api } from './api.js';
+import { getRepo } from './db/index.js';
+import { DbUnavailableError } from './db/errors.js';
 import { mediaRouter } from './media.js';
+import { getStorage } from './storage/index.js';
+import { StorageValidationError } from './storage/validate.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3001;
@@ -13,7 +17,8 @@ const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 
-app.use(express.json({ limit: '8mb' }));
+/* Image uploads travel as base64 data URLs (~4 MB image → ~5.4 MB body). */
+app.use(express.json({ limit: '32mb' }));
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -60,6 +65,19 @@ app.use((error, req, res, next) => {
       message: 'That upload is too large. Please use an image under 4 MB.',
     });
   }
+  if (error instanceof StorageValidationError) {
+    return res.status(error.status || 400).json({
+      error: error.code || 'invalid_file',
+      message: error.message,
+    });
+  }
+  if (error instanceof DbUnavailableError) {
+    return res.status(503).json({
+      error: error.code || 'database_unavailable',
+      message: error.message,
+      hint: error.hint || null,
+    });
+  }
   if (error instanceof SyntaxError) {
     return res.status(400).json({ error: 'invalid_json', message: 'Malformed request body.' });
   }
@@ -72,6 +90,31 @@ app.use((error, req, res, next) => {
 
 if (!fs.existsSync(path.join(distDir, 'index.html'))) {
   console.warn('[server] dist/index.html not found — run "npm run build" to serve the app.');
+}
+
+/*
+ * Connect the database (and check the storage adapter) before accepting traffic.
+ * A configured database that cannot be reached is reported, not silently
+ * downgraded to the temporary JSON file.
+ */
+const repo = getRepo();
+const dbHealth = await repo.init();
+const storageHealth = await getStorage().health();
+
+console.log(
+  `[server] database: ${dbHealth.mode}${dbHealth.connected ? ' (connected)' : ' (NOT connected)'}`,
+);
+if (!dbHealth.connected) {
+  console.warn(`[server] database problem: ${dbHealth.error ?? 'unknown error'}`);
+  if (dbHealth.hint) console.warn(`[server] ${dbHealth.hint}`);
+}
+console.log(
+  `[server] storage: ${storageHealth.mode} (${storageHealth.persistence}${
+    storageHealth.connected ? '' : ', NOT connected'
+  })`,
+);
+if (storageHealth.persistence === 'ephemeral') {
+  console.warn('[server] storage is the local fallback — uploads will not survive a redeploy.');
 }
 
 app.listen(PORT, '0.0.0.0', () => {
