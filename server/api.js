@@ -291,11 +291,72 @@ api.post('/auth/logout', async (req, res, next) => {
 /* generations                                                        */
 /* ------------------------------------------------------------------ */
 
+/* Statuses that still need polling from the provider. */
+const ACTIVE_STATUSES = new Set(['queued', 'processing']);
+
+/**
+ * Refreshes one generation from Runway. Only ever called for jobs that were
+ * really submitted (they carry a providerTaskId) and only while they are still
+ * active, so a finished or unconfigured job is never re-polled or rewritten.
+ */
+async function refreshGeneration(generation) {
+  if (!generation || !ACTIVE_STATUSES.has(generation.status) || !generation.providerTaskId) {
+    return generation;
+  }
+  if (!videoProviderStatus().connected) return generation;
+
+  try {
+    const result = await fetchJobStatus(generation);
+    const now = new Date().toISOString();
+    generation.status = result.status;
+    generation.providerStatus = result.providerStatus || generation.providerStatus;
+    if (result.progress !== null && result.progress !== undefined) {
+      generation.progress = result.progress;
+    }
+    if (result.status === 'completed') {
+      generation.videoUrl = result.videoUrl;
+      generation.completedAt = now;
+      generation.failure = null;
+      generation.message = 'Render complete. Your clip is ready to preview and download.';
+    } else if (result.status === 'failed') {
+      generation.videoUrl = null;
+      generation.failure = result.failure || 'Runway could not render this job.';
+      generation.message = generation.failure;
+    } else if (result.status === 'processing') {
+      generation.message = 'Runway is rendering your clip.';
+    }
+    generation.updatedAt = now;
+  } catch (error) {
+    /* A failed status check must not fabricate progress or failure. */
+    generation.lastProviderError = error?.message || 'Could not refresh this job with Runway.';
+    generation.updatedAt = new Date().toISOString();
+  }
+  return generation;
+}
+
+async function persistGeneration(generation) {
+  await mutate((store) => {
+    const index = store.generations.findIndex((entry) => entry.id === generation.id);
+    if (index >= 0) store.generations[index] = generation;
+  });
+}
+
 api.get('/generations', requireAuth, async (req, res, next) => {
   try {
     const db = await readDb();
-    const items = db.generations
-      .filter((generation) => generation.userId === req.user.id)
+    const own = db.generations.filter((generation) => generation.userId === req.user.id);
+
+    /* Refresh a few active jobs per request so history stays accurate. */
+    const active = own.filter((generation) => ACTIVE_STATUSES.has(generation.status)).slice(0, 3);
+    for (const generation of active) {
+      const before = generation.status;
+      await refreshGeneration(generation);
+      if (generation.status !== before || generation.progress !== undefined) {
+        await persistGeneration(generation);
+      }
+    }
+
+    const items = own
       .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
       .slice(0, 100)
       .map(publicGeneration);
@@ -304,6 +365,25 @@ api.get('/generations', requireAuth, async (req, res, next) => {
       generations: items,
       integration: videoProviderStatus(),
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+api.get('/generations/:id', requireAuth, async (req, res, next) => {
+  try {
+    const db = await readDb();
+    const generation = db.generations.find(
+      (entry) => entry.id === req.params.id && entry.userId === req.user.id,
+    );
+    if (!generation) {
+      return res.status(404).json({ error: 'not_found', message: 'That video job was not found.' });
+    }
+
+    await refreshGeneration(generation);
+    await persistGeneration(generation);
+
+    res.json({ generation: publicGeneration(generation), integration: videoProviderStatus() });
   } catch (error) {
     next(error);
   }
