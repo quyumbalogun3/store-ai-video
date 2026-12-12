@@ -55,6 +55,13 @@ const PROMPT_IDEAS = [
   },
 ];
 
+/** "8" / "5 or 9" / "5, 8 or 10" — used in the duration messages people read. */
+function listDurations(values) {
+  const parts = (values || []).map(String);
+  if (parts.length <= 1) return parts[0] ?? '';
+  return `${parts.slice(0, -1).join(', ')} or ${parts[parts.length - 1]}`;
+}
+
 export default function Generator({ variant = 'hero', onCreated }) {
   const { user, catalog } = useAuth();
   const { notify } = useToast();
@@ -67,7 +74,7 @@ export default function Generator({ variant = 'hero', onCreated }) {
   const restoredDraft = useRef(false);
 
   const models = catalog?.models ?? [];
-  const durations = catalog?.durations ?? [5, 10];
+  const durations = catalog?.durations ?? [5, 8, 9, 10];
   const aspectRatios = catalog?.aspectRatios ?? ['16:9', '9:16', '1:1'];
   const videoIntegration = catalog?.integrations?.video;
 
@@ -86,12 +93,28 @@ export default function Generator({ variant = 'hero', onCreated }) {
   const pollCount = useRef(0);
 
   const selectedModel = models.find((model) => model.id === modelId) || models[0] || null;
+  /*
+   * Durations belong to the selected card: Veo 3 Fast renders 8 s, Luma Ray 2
+   * renders 5 s or 9 s, and Kling, Runway and Seedance render 5 s or 10 s. Only
+   * that card's own options are offered, and a length carried over from another
+   * card is never trimmed behind the customer's back — the selector shows the
+   * length that will actually be ordered and explains why it moved.
+   */
+  const modelDurations = selectedModel?.durations?.length ? selectedModel.durations : durations;
+  const activeDuration = modelDurations.includes(duration) ? duration : modelDurations[0];
+  const durationNotice =
+    selectedModel && activeDuration !== duration
+      ? `${selectedModel.name} renders ${listDurations(modelDurations)} second clips, so this job is ${activeDuration} seconds. Pick a duration to change it.`
+      : '';
   const promptLength = prompt.trim().length;
   const promptTooShort = promptLength > 0 && promptLength < MIN_PROMPT;
 
   useEffect(() => {
-    if (!modelId && models.length > 0) setModelId(models[0].id);
-  }, [models, modelId]);
+    if (!modelId && models.length > 0) {
+      setModelId(models[0].id);
+      setDuration(models[0].durations?.[0] ?? durations[0]);
+    }
+  }, [models, modelId, durations]);
 
   useEffect(() => {
     if (restoredDraft.current) return;
@@ -121,8 +144,7 @@ export default function Generator({ variant = 'hero', onCreated }) {
 
   function selectModel(model) {
     setModelId(model.id);
-    setErrors((current) => ({ ...current, model: undefined }));
-    if (duration > model.maxDuration) setDuration(model.maxDuration);
+    setErrors((current) => ({ ...current, model: undefined, duration: undefined }));
   }
 
   /** Handle a picked or dropped file. Never throws: every failure becomes an
@@ -203,7 +225,7 @@ export default function Generator({ variant = 'hero', onCreated }) {
     setResult(null);
     setError('');
     setErrors({});
-    setDuration(durations[0]);
+    setDuration(modelDurations[0]);
     setAspect('16:9');
   }
 
@@ -214,6 +236,9 @@ export default function Generator({ variant = 'hero', onCreated }) {
     else if (prompt.trim().length < MIN_PROMPT)
       next.prompt = `Add a little more detail — at least ${MIN_PROMPT} characters.`;
     if (!selectedModel) next.model = 'Choose an AI model to continue.';
+    if (!modelDurations.includes(duration)) {
+      next.duration = `${selectedModel?.name ?? 'This model'} renders ${listDurations(modelDurations)} second clips. Choose a duration.`;
+    }
     return next;
   }
 
@@ -224,7 +249,7 @@ export default function Generator({ variant = 'hero', onCreated }) {
     const nextErrors = validate();
     setErrors(nextErrors);
 
-    if (nextErrors.image || nextErrors.prompt || nextErrors.model) {
+    if (nextErrors.image || nextErrors.prompt || nextErrors.model || nextErrors.duration) {
       setError('Check the highlighted fields before generating.');
       if (nextErrors.image) dropzoneRef.current?.focus();
       else if (nextErrors.prompt) promptRef.current?.focus();
@@ -236,7 +261,7 @@ export default function Generator({ variant = 'hero', onCreated }) {
       try {
         sessionStorage.setItem(
           DRAFT_KEY,
-          JSON.stringify({ prompt, modelId, duration, aspect, image }),
+          JSON.stringify({ prompt, modelId, duration: activeDuration, aspect, image }),
         );
       } catch {
         /* draft is a convenience only */
@@ -251,7 +276,7 @@ export default function Generator({ variant = 'hero', onCreated }) {
       const data = await api.createGeneration({
         prompt: prompt.trim(),
         modelId,
-        durationSeconds: duration,
+        durationSeconds: activeDuration,
         aspectRatio: aspect,
         imageDataUrl: image.dataUrl,
         imageName: image.name,
@@ -273,7 +298,7 @@ export default function Generator({ variant = 'hero', onCreated }) {
     }
   }
 
-  const estimateKobo = selectedModel ? selectedModel.nairaPerSecond * duration * 100 : 0;
+  const estimateKobo = selectedModel ? selectedModel.nairaPerSecond * activeDuration * 100 : 0;
   const job = result?.generation || null;
   const jobIsActive = job?.status === 'queued' || job?.status === 'processing';
   const jobIsComplete = job?.status === 'completed' && Boolean(job?.videoUrl);
@@ -529,7 +554,7 @@ export default function Generator({ variant = 'hero', onCreated }) {
                   aria-label={`${model.name} by ${model.vendor}, ${model.badge}, ${formatNaira(
                     model.nairaPerSecond * 100,
                     { decimals: 0 },
-                  )} per second, up to ${model.maxDuration} seconds`}
+                  )} per second, ${listDurations(model.durations || [model.maxDuration])} second clips`}
                   className={`model-card ${selected ? 'is-selected' : ''}`}
                   onClick={() => selectModel(model)}
                 >
@@ -574,29 +599,34 @@ export default function Generator({ variant = 'hero', onCreated }) {
               4. Duration
             </span>
             <div className="duration-row" role="radiogroup" aria-labelledby="duration-label">
-              {durations.map((option) => {
-                const disabled = selectedModel ? option > selectedModel.maxDuration : false;
-                return (
-                  <button
-                    key={option}
-                    type="button"
-                    role="radio"
-                    aria-checked={duration === option}
-                    className={`duration-option ${duration === option ? 'is-active' : ''}`}
-                    disabled={disabled}
-                    title={
-                      disabled && selectedModel
-                        ? `${selectedModel.name} supports up to ${selectedModel.maxDuration}s`
-                        : `${option} second video`
-                    }
-                    onClick={() => setDuration(option)}
-                  >
-                    <strong>{option} seconds</strong>
-                    <em>{option === 5 ? 'Quick draft' : 'Full scene'}</em>
-                  </button>
-                );
-              })}
+              {modelDurations.map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  role="radio"
+                  aria-checked={activeDuration === option}
+                  className={`duration-option ${activeDuration === option ? 'is-active' : ''}`}
+                  title={`${option} second video with ${selectedModel?.name ?? 'this model'}`}
+                  onClick={() => {
+                    setDuration(option);
+                    setErrors((current) => ({ ...current, duration: undefined }));
+                  }}
+                >
+                  <strong>{option} seconds</strong>
+                  <em>{option <= 5 ? 'Quick draft' : 'Full scene'}</em>
+                </button>
+              ))}
             </div>
+            {durationNotice && (
+              <p className="field-hint" role="status">
+                {durationNotice}
+              </p>
+            )}
+            {errors.duration && (
+              <p className="field-error" role="alert">
+                <AlertIcon width={14} height={14} /> {errors.duration}
+              </p>
+            )}
           </div>
           <div className="field">
             <span className="label-text">Aspect ratio</span>
@@ -651,7 +681,7 @@ export default function Generator({ variant = 'hero', onCreated }) {
               <i />
             </span>
             <span className="preview-title">
-              {aspect} · {duration}s
+              {aspect} · {activeDuration}s
             </span>
           </div>
           <div className="preview-stage" style={{ aspectRatio: previewAspect }}>
@@ -767,7 +797,7 @@ export default function Generator({ variant = 'hero', onCreated }) {
             </div>
             <div className="cost-row">
               <span>Duration</span>
-              <strong>{duration} seconds</strong>
+              <strong>{activeDuration} seconds</strong>
             </div>
             <div className="cost-row">
               <span>Rate</span>
