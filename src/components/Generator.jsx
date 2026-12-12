@@ -549,7 +549,9 @@ export default function Generator({ variant = 'hero', onCreated }) {
                       {formatNaira(model.nairaPerSecond * 100, { decimals: 0 })}
                       <em>/sec</em>
                     </span>
-                    <span className="model-limit">up to {model.maxDuration}s</span>
+                    <span className="model-limit">
+                      {(model.durations || [model.maxDuration]).join(' / ')}s
+                    </span>
                   </span>
                 </button>
               );
