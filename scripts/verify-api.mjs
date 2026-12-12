@@ -144,8 +144,14 @@ try {
     JSON.stringify(video.requiredEnv),
   );
   check(
-    'cards with a confirmed version are ready, Veo 3 Fast is held back',
-    JSON.stringify(video.readyModels) === JSON.stringify(['kling-2-1', 'runway-gen4', 'luma-ray-2', 'seedance-1']),
+    'cards with a confirmed version are enabled, Veo 3 Fast is held back',
+    JSON.stringify((video.models || []).filter((model) => model.enabled).map((model) => model.modelId)) ===
+      JSON.stringify(['kling-2-1', 'runway-gen4', 'luma-ray-2', 'seedance-1']),
+    JSON.stringify((video.models || []).map((model) => `${model.modelId}:${model.enabled}`)),
+  );
+  check(
+    'no card claims to be ready while no provider key is present',
+    video.readyModels.length === 0 && (video.models || []).every((model) => model.ready === false),
     JSON.stringify(video.readyModels),
   );
   check(
