@@ -261,7 +261,7 @@ export default function Generator({ variant = 'hero', onCreated }) {
       schedulePoll(data.generation);
       notify(
         data.generation?.status === 'queued'
-          ? 'Job submitted to Runway Dev'
+          ? `Job submitted to ${data.generation?.providerName || 'the provider'}`
           : 'Job saved to your dashboard',
         'success',
       );
@@ -277,7 +277,8 @@ export default function Generator({ variant = 'hero', onCreated }) {
   const job = result?.generation || null;
   const jobIsActive = job?.status === 'queued' || job?.status === 'processing';
   const jobIsComplete = job?.status === 'completed' && Boolean(job?.videoUrl);
-  const providerLabel = result?.integration?.name || videoIntegration?.name || 'Runway Dev';
+  const providerLabel =
+    job?.providerName || result?.integration?.name || videoIntegration?.name || 'your video provider';
   const previewAspect = aspect.replace(':', ' / ');
   const previewImage = result?.generation?.thumbnail || image?.dataUrl;
 
@@ -624,7 +625,7 @@ export default function Generator({ variant = 'hero', onCreated }) {
           {busy ? (
             <>
               <span className="spinner" />{' '}
-              {videoIntegration?.connected ? 'Submitting to Runway…' : 'Saving job…'}
+              {videoIntegration?.connected ? 'Submitting to provider…' : 'Saving job…'}
             </>
           ) : (
             <>
