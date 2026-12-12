@@ -150,7 +150,7 @@ try {
   );
 
   const veo = resolveRoute('veo-3-fast');
-  check('Veo 3 Fast stays disabled rather than being swapped', veo.enabled === false);
+  check('Veo 3 Fast is enabled on the approved 8 second option', veo.enabled === true);
   check(
     'Veo 3 Fast never resolves to a newer 3.1 version',
     MODEL_ROUTES['veo-3-fast'].providerModel !== 'veo-3.1-fast-generate-001' &&

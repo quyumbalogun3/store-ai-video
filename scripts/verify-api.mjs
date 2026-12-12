@@ -237,7 +237,7 @@ try {
   check('correct password signs in', goodLogin.status === 200, String(goodLogin.status));
 
   /* ---------------- generation: honest not-connected behaviour ---------------- */
-  const modelId = catalog.json?.models?.[0]?.id;
+  const modelId = catalog.json?.models?.find((model) => model.id === 'kling-2-1')?.id;
   const create = await call('/api/generations', {
     method: 'POST',
     cookie,
@@ -282,8 +282,8 @@ try {
 
   /* ---------------- creation contract: durations + required fields ---------------- */
   check(
-    'catalogue offers 5 and 10 second durations',
-    JSON.stringify(catalog.json?.durations) === JSON.stringify([5, 10]),
+    'catalogue offers the union of every card duration',
+    JSON.stringify(catalog.json?.durations) === JSON.stringify([5, 8, 9, 10]),
     JSON.stringify(catalog.json?.durations),
   );
 
@@ -326,6 +326,90 @@ try {
     'unsupported duration is rejected',
     badDuration.status === 400 && badDuration.json?.error === 'invalid_duration',
     `${badDuration.status} ${badDuration.json?.error}`,
+  );
+
+  /*
+   * Durations follow the card: Veo 3 Fast is 8 s only, Luma Ray 2 is 5 s or
+   * 9 s. A length a card does not render is refused with that card's real
+   * options and is never quietly shortened to fit.
+   */
+  const veoModel = catalog.json?.models?.find((model) => model.id === 'veo-3-fast');
+  const lumaModel = catalog.json?.models?.find((model) => model.id === 'luma-ray-2');
+  check(
+    'Veo 3 Fast advertises only its approved 8 second option',
+    JSON.stringify(veoModel?.durations) === JSON.stringify([8]),
+    JSON.stringify(veoModel?.durations),
+  );
+  check(
+    'Luma Ray 2 advertises 5 and 9 seconds',
+    JSON.stringify(lumaModel?.durations) === JSON.stringify([5, 9]),
+    JSON.stringify(lumaModel?.durations),
+  );
+
+  const veoFive = await call('/api/generations', {
+    method: 'POST',
+    cookie,
+    body: {
+      prompt: 'A clip of the subject turning slowly toward camera',
+      modelId: 'veo-3-fast',
+      durationSeconds: 5,
+      imageDataUrl: PNG,
+    },
+  });
+  check(
+    'Veo 3 Fast refuses 5 seconds instead of shortening the order',
+    veoFive.status === 400 &&
+      veoFive.json?.error === 'invalid_duration' &&
+      /8 seconds/.test(veoFive.json?.message || ''),
+    `${veoFive.status} ${veoFive.json?.message}`,
+  );
+
+  const lumaTen = await call('/api/generations', {
+    method: 'POST',
+    cookie,
+    body: {
+      prompt: 'A clip of the subject turning slowly toward camera',
+      modelId: 'luma-ray-2',
+      durationSeconds: 10,
+      imageDataUrl: PNG,
+    },
+  });
+  check(
+    'Luma Ray 2 refuses 10 seconds instead of trimming it to 9',
+    lumaTen.status === 400 && lumaTen.json?.error === 'invalid_duration',
+    `${lumaTen.status} ${lumaTen.json?.message}`,
+  );
+
+  const veoEight = await call('/api/generations', {
+    method: 'POST',
+    cookie,
+    body: {
+      prompt: 'A clip of the subject turning slowly toward camera',
+      modelId: 'veo-3-fast',
+      durationSeconds: 8,
+      imageDataUrl: PNG,
+    },
+  });
+  check(
+    'Veo 3 Fast accepts its approved 8 second option',
+    veoEight.status === 202 && veoEight.json?.generation?.durationSeconds === 8,
+    `${veoEight.status} ${veoEight.json?.generation?.durationSeconds}`,
+  );
+
+  const lumaNine = await call('/api/generations', {
+    method: 'POST',
+    cookie,
+    body: {
+      prompt: 'A clip of the subject turning slowly toward camera',
+      modelId: 'luma-ray-2',
+      durationSeconds: 9,
+      imageDataUrl: PNG,
+    },
+  });
+  check(
+    'Luma Ray 2 accepts its 9 second option',
+    lumaNine.status === 202 && lumaNine.json?.generation?.durationSeconds === 9,
+    `${lumaNine.status} ${lumaNine.json?.generation?.durationSeconds}`,
   );
 
   const noImage = await call('/api/generations', {
