@@ -415,6 +415,39 @@ api.post('/files', requireAuth, async (req, res, next) => {
   }
 });
 
+/**
+ * Signed local download (development fallback only). The signature is checked
+ * here, so the filesystem path is never public.
+ *
+ * Registered before /files/:id so the literal path is not captured as an id.
+ */
+api.get('/files/local', async (req, res, next) => {
+  try {
+    const storage = getStorage();
+    if (typeof storage.verifySignature !== 'function') {
+      return res.status(404).json({ error: 'not_found', message: 'Unknown storage route.' });
+    }
+    const check = storage.verifySignature({
+      key: req.query?.key,
+      exp: req.query?.exp,
+      sig: req.query?.sig,
+    });
+    if (!check.ok) {
+      return res.status(403).json({
+        error: 'invalid_signature',
+        message: 'This download link is invalid or has expired.',
+      });
+    }
+    const object = await storage.getObject({ key: req.query.key });
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.type(object.contentType || 'application/octet-stream');
+    res.send(object.body);
+  } catch (error) {
+    next(error);
+  }
+});
+
 api.get('/files', requireAuth, async (req, res, next) => {
   try {
     const kind = req.query?.kind === 'video' ? 'video' : req.query?.kind === 'source_image' ? 'source_image' : null;
@@ -481,39 +514,7 @@ api.delete('/files/:id', requireAuth, async (req, res, next) => {
   }
 });
 
-/**
- * Signed local download (development fallback only). The signature is checked
- * here, so the filesystem path is never public.
- */
-api.get('/files/local', async (req, res, next) => {
-  try {
-    const storage = getStorage();
-    if (typeof storage.verifySignature !== 'function') {
-      return res.status(404).json({ error: 'not_found', message: 'Unknown storage route.' });
-    }
-    const check = storage.verifySignature({
-      key: req.query?.key,
-      exp: req.query?.exp,
-      sig: req.query?.sig,
-    });
-    if (!check.ok) {
-      return res.status(403).json({
-        error: 'invalid_signature',
-        message: 'This download link is invalid or has expired.',
-      });
-    }
-    const object = await storage.getObject({ key: req.query.key });
-    res.setHeader('Cache-Control', 'private, no-store');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.type(object.contentType || 'application/octet-stream');
-    res.send(object.body);
-  } catch (error) {
-    next(error);
-  }
-});
 
-/* ------------------------------------------------------------------ */
-/* generations                                                        */
 /* ------------------------------------------------------------------ */
 
 /* Statuses that still need polling from the provider. */
