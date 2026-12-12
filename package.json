@@ -11,9 +11,11 @@
     "dev": "vite",
     "dev:server": "node server/index.js",
     "build": "vite build",
-    "test": "node scripts/verify-api.mjs && node scripts/verify-upload.mjs && node scripts/verify-runway-adapter.mjs && node scripts/verify-providers.mjs",
+    "test": "node scripts/verify-api.mjs && node scripts/verify-upload.mjs && node scripts/verify-storage.mjs && node scripts/verify-runway-adapter.mjs && node scripts/verify-providers.mjs",
     "start": "node server/index.js",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "db:migrate": "node server/db/migrate.js",
+    "db:check": "node scripts/check-database.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1189.0",
