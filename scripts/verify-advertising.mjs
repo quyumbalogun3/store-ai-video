@@ -89,6 +89,7 @@ function withEnv(values, fn) {
 
 const calls = [];
 let nextResponse = { status: 200, body: {} };
+const realFetch = globalThis.fetch;
 globalThis.fetch = async (url, options = {}) => {
   calls.push({ url: String(url), options });
   const { status, body } = nextResponse;
@@ -146,7 +147,7 @@ async function adapterChecks() {
   const submitBody = JSON.parse(submitCall?.options?.body || '{}');
   const submitHeaders = submitCall?.options?.headers || {};
   check('submit calls HeyGen POST /v2/videos', submitCall?.url === 'https://api.heygen.com/v2/videos' && submitCall?.options?.method === 'POST');
-  check('submit authenticates with x-api-key header', submitHeaders['x-api-key'] === 'hg_test_key' && !('authorization' in submitHeaders === true && /Bearer/i.test(submitHeaders.authorization || '')));
+  check('submit authenticates with x-api-key header', submitHeaders['x-api-key'] === 'hg_test_key' && !submitHeaders.authorization);
   check('submit sends avatar image_url and product background image', submitBody.image_url === 'https://example.appjet.app/files/avatar.png' && submitBody.background?.type === 'image' && submitBody.background?.url === 'https://example.appjet.app/files/product.png', JSON.stringify(submitBody));
   check('submit sends script and voice_id', submitBody.script === 'Meet Glow Cream, skincare that shines.' && submitBody.voice_id === 'voice_123');
   check('submit uses 9:16 and 720p', submitBody.aspect_ratio === AD_ASPECT_RATIO && submitBody.resolution === AD_RESOLUTION);
@@ -435,6 +436,8 @@ async function configuredApiChecks() {
 
 async function main() {
   await adapterChecks();
+  /* Restore the real fetch before the HTTP checks talk to the local server. */
+  globalThis.fetch = realFetch;
   await migrationChecks();
   await apiChecks();
   await configuredApiChecks();
