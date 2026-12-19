@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertIcon,
+  ArrowRightIcon,
   ClockIcon,
   DownloadIcon,
   FilmIcon,
@@ -83,11 +84,32 @@ export default function Dashboard() {
               <WalletIcon width={18} height={18} />
               {formatNaira(user?.walletBalanceKobo ?? 0, { decimals: 0 })}
             </Link>
-            <Link to="/studio" className="btn btn-primary">
+            <Link to="/studio" className="btn btn-secondary">
               <PlusIcon width={18} height={18} /> New video
+            </Link>
+            <Link to="/advertising" className="btn btn-primary">
+              <SparklesIcon width={18} height={18} /> AI Advertising Maker
             </Link>
           </div>
         </div>
+
+        <section className="ad-dash-card" aria-labelledby="ad-dash-title">
+          <span className="ad-dash-icon">
+            <SparklesIcon width={24} height={24} />
+          </span>
+          <div className="ad-dash-copy">
+            <span className="eyebrow">New · AI Advertising Maker</span>
+            <h2 id="ad-dash-title">Create a talking-avatar advert</h2>
+            <p>
+              Upload an avatar photo and a product photo, describe the advert and write the script.
+              The avatar presents the product with synchronized lip movement through HeyGen.
+            </p>
+          </div>
+          <Link to="/advertising" className="btn btn-primary">
+            Open Advertising Maker
+            <ArrowRightIcon width={16} height={16} />
+          </Link>
+        </section>
 
         <div className="stat-grid">
           <article className="stat-card">
