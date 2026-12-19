@@ -15,6 +15,7 @@ import Logo from './Logo.jsx';
 const LINKS = [
   { label: 'Home', to: '/', end: true },
   { label: 'Studio', to: '/studio' },
+  { label: 'Advertising Maker', to: '/advertising' },
   { label: 'Models', to: '/#models' },
   { label: 'Pricing', to: '/#pricing' },
 ];

@@ -46,4 +46,10 @@ export const api = {
   createGeneration: (payload) => request('/generations', { method: 'POST', body: payload }),
   wallet: () => request('/wallet'),
   topUp: (amountKobo) => request('/wallet/topup', { method: 'POST', body: { amountKobo } }),
+  uploadFile: (payload) => request('/files', { method: 'POST', body: payload }),
+  advertisingCatalog: () => request('/advertising/catalog'),
+  advertisingVoices: () => request('/advertising/voices'),
+  advertisingJobs: () => request('/advertising/jobs'),
+  advertisingJob: (id) => request(`/advertising/jobs/${id}`),
+  createAdvertisingJob: (payload) => request('/advertising/jobs', { method: 'POST', body: payload }),
 };
