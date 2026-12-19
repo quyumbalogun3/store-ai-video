@@ -25,6 +25,8 @@ async function load() {
 
 const ownedGeneration = (db, id, userId) =>
   db.generations.find((row) => row.id === id && row.userId === userId) ?? null;
+const ownedAdvertisingJob = (db, id, userId) =>
+  (db.advertisingJobs ?? []).find((row) => row.id === id && row.userId === userId) ?? null;
 
 const ownedFile = (db, id, userId) => db.files.find((row) => row.id === id && row.userId === userId) ?? null;
 
@@ -182,6 +184,41 @@ export function createJsonRepo() {
     async updateGeneration(id, userId, patch) {
       return mutate((db) => {
         const row = ownedGeneration(db, id, userId);
+        if (!row) return null;
+        Object.assign(row, patch, { updatedAt: now() });
+        return { ...row };
+      });
+    },
+
+    // ── advertising jobs ────────────────────────────────────────────────────
+    async createAdvertisingJob(job) {
+      return mutate((db) => {
+        db.advertisingJobs ??= [];
+        const stamp = now();
+        const row = { id: randomUUID(), createdAt: stamp, updatedAt: stamp, ...job };
+        db.advertisingJobs.push(row);
+        return { ...row };
+      });
+    },
+
+    async getAdvertisingJob(id, userId) {
+      const db = await load();
+      const row = ownedAdvertisingJob(db, id, userId);
+      return row ? { ...row } : null;
+    },
+
+    async listAdvertisingJobs(userId, limit = 50) {
+      const db = await load();
+      return (db.advertisingJobs ?? [])
+        .filter((row) => row.userId === userId)
+        .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
+        .slice(0, limit)
+        .map((row) => ({ ...row }));
+    },
+
+    async updateAdvertisingJob(id, userId, patch) {
+      return mutate((db) => {
+        const row = ownedAdvertisingJob(db, id, userId);
         if (!row) return null;
         Object.assign(row, patch, { updatedAt: now() });
         return { ...row };

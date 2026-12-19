@@ -107,6 +107,79 @@ export function generationColumns(obj) {
   return out;
 }
 
+// ── advertising jobs ────────────────────────────────────────────────────────
+const ADVERTISING_FIELDS = {
+  userId: 'user_id',
+  title: 'title',
+  adPrompt: 'ad_prompt',
+  script: 'script',
+  durationSeconds: 'duration_seconds',
+  voiceId: 'voice_id',
+  avatarFileId: 'avatar_file_id',
+  avatarName: 'avatar_name',
+  productFileId: 'product_file_id',
+  productName: 'product_name',
+  status: 'status',
+  providerId: 'provider_id',
+  providerName: 'provider_name',
+  providerModel: 'provider_model',
+  providerTaskId: 'provider_task_id',
+  providerStatus: 'provider_status',
+  progress: 'progress',
+  videoFileId: 'video_file_id',
+  videoUrl: 'video_url',
+  thumbnailUrl: 'thumbnail_url',
+  priceKobo: 'price_kobo',
+  failure: 'failure',
+  failureCode: 'failure_code',
+  message: 'message',
+  submittedAt: 'submitted_at',
+  completedAt: 'completed_at',
+};
+
+export function toAdvertisingJob(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    userId: row.user_id,
+    title: row.title,
+    adPrompt: row.ad_prompt,
+    script: row.script,
+    durationSeconds: row.duration_seconds,
+    voiceId: row.voice_id,
+    avatarFileId: row.avatar_file_id,
+    avatarName: row.avatar_name,
+    productFileId: row.product_file_id,
+    productName: row.product_name,
+    status: row.status,
+    providerId: row.provider_id,
+    providerName: row.provider_name,
+    providerModel: row.provider_model,
+    providerTaskId: row.provider_task_id,
+    providerStatus: row.provider_status,
+    progress: row.progress,
+    videoFileId: row.video_file_id,
+    videoUrl: row.video_url,
+    thumbnailUrl: row.thumbnail_url,
+    priceKobo: row.price_kobo === null || row.price_kobo === undefined ? null : Number(row.price_kobo),
+    failure: row.failure,
+    failureCode: row.failure_code,
+    message: row.message,
+    submittedAt: iso(row.submitted_at),
+    completedAt: iso(row.completed_at),
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  };
+}
+
+export function advertisingColumns(obj) {
+  const out = {};
+  for (const [key, column] of Object.entries(ADVERTISING_FIELDS)) {
+    if (obj[key] !== undefined) out[column] = obj[key];
+  }
+  return out;
+}
+
 // ── media files ─────────────────────────────────────────────────────────────
 export function toFile(row) {
   if (!row) return null;

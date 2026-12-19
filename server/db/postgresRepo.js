@@ -1,7 +1,9 @@
 import { DB_REQUIRED_ENV, DbConflictError, DbUnavailableError } from './errors.js';
 import {
+  advertisingColumns,
   fileColumns,
   generationColumns,
+  toAdvertisingJob,
   toFile,
   toGeneration,
   toTransaction,
@@ -318,6 +320,43 @@ export function createPostgresRepo({ connectionString, label = 'supabase', ssl: 
       const { text, params } = updateSql('public.generations', values, { id, user_id: userId });
       const { rows } = await run(text, params);
       return toGeneration(rows[0]);
+    },
+
+    // ── advertising jobs ────────────────────────────────────────────────────
+    async createAdvertisingJob(job) {
+      const values = advertisingColumns(job);
+      const { text, params } = insertSql('public.advertising_jobs', values);
+      const { rows } = await run(text, params);
+      return toAdvertisingJob(rows[0]);
+    },
+
+    async getAdvertisingJob(id, userId) {
+      if (!UUID_RE.test(String(id)) || !UUID_RE.test(String(userId))) return null;
+      const { rows } = await run(
+        'select * from public.advertising_jobs where id = $1 and user_id = $2 limit 1',
+        [id, userId],
+      );
+      return toAdvertisingJob(rows[0]);
+    },
+
+    async listAdvertisingJobs(userId, limit = 50) {
+      if (!UUID_RE.test(String(userId))) return [];
+      const { text, params } = selectSql(
+        'public.advertising_jobs',
+        { user_id: userId },
+        { order: 'created_at desc', limit },
+      );
+      const { rows } = await run(text, params);
+      return rows.map(toAdvertisingJob);
+    },
+
+    async updateAdvertisingJob(id, userId, patch) {
+      if (!UUID_RE.test(String(id)) || !UUID_RE.test(String(userId))) return null;
+      const values = advertisingColumns({ ...patch, updatedAt: new Date() });
+      if (!Object.keys(values).length) return repo.getAdvertisingJob(id, userId);
+      const { text, params } = updateSql('public.advertising_jobs', values, { id, user_id: userId });
+      const { rows } = await run(text, params);
+      return toAdvertisingJob(rows[0]);
     },
 
     // ── files ───────────────────────────────────────────────────────────────
