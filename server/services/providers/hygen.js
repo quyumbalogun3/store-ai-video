@@ -106,10 +106,11 @@ export function advertisingProviderStatus({ storageMode = null, publicBaseUrl = 
 export async function submitAdvertisingJob({
   credentials,
   avatarImageUrl,
-  productImageUrl,
+  productImageUrl = null,
   script,
   voiceId,
   title,
+  adMode = 'product_advertisement',
   timeoutMs = 60_000,
 }) {
   if (!credentials?.configured) {
@@ -124,7 +125,11 @@ export async function submitAdvertisingJob({
       { provider: HEYGEN_PROVIDER_ID, code: 'heygen_image_url_required' },
     );
   }
-  if (!/^https:\/\//i.test(String(productImageUrl || ''))) {
+  /* Product Advertisement shows the product image as the background.
+     General Explanation has no product image, so HeyGen renders its own
+     background and the product background is omitted. */
+  const requiresProduct = adMode !== 'general_explanation';
+  if (requiresProduct && !/^https:\/\//i.test(String(productImageUrl || ''))) {
     throw new ProviderError(
       'HeyGen needs the product image at a public HTTPS URL. Set PUBLIC_BASE_URL on the server so the uploaded image can be hosted for HeyGen.',
       { provider: HEYGEN_PROVIDER_ID, code: 'heygen_image_url_required' },
@@ -144,7 +149,7 @@ export async function submitAdvertisingJob({
     image_url: avatarImageUrl,
     script,
     voice_id: voiceId,
-    background: { type: 'image', url: productImageUrl },
+    ...(requiresProduct && productImageUrl ? { background: { type: 'image', url: productImageUrl } } : {}),
     title: String(title || 'Store AI Video advertisement').slice(0, 120),
     aspect_ratio: AD_ASPECT_RATIO,
     resolution: AD_RESOLUTION,
