@@ -15,6 +15,7 @@ export const EXPECTED_TABLES = [
   'sessions',
   'media_files',
   'generations',
+  'advertising_jobs',
   'wallet_transactions',
   'schema_migrations',
 ];
@@ -24,6 +25,7 @@ export const USER_SCOPED_TABLES = [
   'profiles',
   'media_files',
   'generations',
+  'advertising_jobs',
   'wallet_transactions',
 ];
 

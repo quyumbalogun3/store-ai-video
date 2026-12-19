@@ -30,11 +30,15 @@ export const VIDEO_MIME = {
 
 export const ALLOWED_BY_KIND = {
   source_image: IMAGE_MIME,
+  avatar_image: IMAGE_MIME,
+  product_image: IMAGE_MIME,
   video: VIDEO_MIME,
 };
 
 export const LIMIT_BY_KIND = {
   source_image: IMAGE_LIMIT_BYTES,
+  avatar_image: IMAGE_LIMIT_BYTES,
+  product_image: IMAGE_LIMIT_BYTES,
   video: VIDEO_LIMIT_BYTES,
 };
 
@@ -105,7 +109,7 @@ export function parseUpload(dataUrl, { kind = 'source_image' } = {}) {
 /** Object keys are generated server-side from the owner id; never from a filename. */
 export function buildStorageKey({ userId, kind, extension, id }) {
   const safeUser = String(userId).replace(/[^A-Za-z0-9-]/g, '');
-  const safeKind = kind === 'video' ? 'videos' : 'images';
+  const safeKind = kind === 'video' || kind === 'ad_video' ? 'videos' : 'images';
   const safeId = String(id).replace(/[^A-Za-z0-9-]/g, '');
   return `users/${safeUser}/${safeKind}/${safeId}.${extension}`;
 }
