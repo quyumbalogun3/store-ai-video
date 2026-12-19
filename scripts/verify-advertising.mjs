@@ -20,6 +20,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ProviderError } from '../server/services/providers/base.js';
 import {
   AD_ASPECT_RATIO,
   AD_DURATIONS,
@@ -27,7 +28,6 @@ import {
   HEYGEN_MODEL_ID,
   HEYGEN_PROVIDER_ID,
   HEYGEN_REQUIRED_ENV,
-  ProviderError,
   advertisingProviderStatus,
   fetchAdvertisingTask,
   heygenCredentials,
