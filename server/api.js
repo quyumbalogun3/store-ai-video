@@ -28,6 +28,20 @@ import {
   submitVideoJob,
   videoProviderStatus,
 } from './services/videoProviders.js';
+import { ProviderError } from './services/providers/base.js';
+import {
+  AD_ASPECT_RATIO,
+  AD_DURATIONS,
+  AD_RESOLUTION,
+  HEYGEN_PROVIDER_ID,
+  HEYGEN_PROVIDER_NAME,
+  advertisingProviderStatus,
+  fetchAdvertisingTask,
+  heygenCredentials,
+  listVoices,
+  submitAdvertisingJob,
+} from './services/providers/hygen.js';
+import { publicBaseUrl } from './media.js';
 import { getStorage } from './storage/index.js';
 import {
   StorageValidationError,
@@ -376,9 +390,20 @@ api.post('/auth/logout', async (req, res, next) => {
  */
 api.post('/files', requireAuth, async (req, res, next) => {
   try {
-    const kind = req.body?.kind === 'video' ? 'video' : 'source_image';
+    const requestedKind = req.body?.kind;
+    const kind =
+      requestedKind === 'video'
+        ? 'video'
+        : requestedKind === 'avatar_image'
+          ? 'avatar_image'
+          : requestedKind === 'product_image'
+            ? 'product_image'
+            : 'source_image';
     const upload = parseUpload(String(req.body?.dataUrl || ''), { kind });
-    const originalName = String(req.body?.filename || (kind === 'video' ? 'clip.mp4' : 'source-image'))
+    const originalName = String(
+      req.body?.filename ||
+        (kind === 'video' ? 'clip.mp4' : kind === 'avatar_image' ? 'avatar.png' : kind === 'product_image' ? 'product.png' : 'source-image'),
+    )
       .replace(/[\r\n"]/g, '')
       .slice(0, 120);
 
@@ -450,7 +475,10 @@ api.get('/files/local', async (req, res, next) => {
 
 api.get('/files', requireAuth, async (req, res, next) => {
   try {
-    const kind = req.query?.kind === 'video' ? 'video' : req.query?.kind === 'source_image' ? 'source_image' : null;
+    const requestedKind = req.query?.kind;
+    const kind = ['video', 'source_image', 'avatar_image', 'product_image', 'ad_video'].includes(requestedKind)
+      ? requestedKind
+      : null;
     const files = await getRepo().listFiles(req.user.id, { kind, limit: 100 });
     const items = await Promise.all(
       files.map(async (file) => publicFile(file, await signedUrlFor(file))),
@@ -525,7 +553,7 @@ const ACTIVE_STATUSES = new Set(['queued', 'processing']);
  * durable file even if the provider's link expires. Best-effort: a failure here
  * never changes the job's status or invents a result.
  */
-async function archiveVideo(generation, videoUrl) {
+async function archiveVideo(owner, videoUrl, { kind = 'video', originalName = null } = {}) {
   const storage = getStorage();
   if (!videoUrl || !/^https?:\/\//i.test(videoUrl)) return null;
   try {
@@ -538,20 +566,20 @@ async function archiveVideo(generation, videoUrl) {
 
     const objectId = crypto.randomUUID();
     const storageKey = buildStorageKey({
-      userId: generation.userId,
-      kind: 'video',
+      userId: owner.userId,
+      kind,
       extension: mimeType === 'video/mp4' ? 'mp4' : 'bin',
       id: objectId,
     });
     await storage.putObject({ key: storageKey, body: buffer, contentType: mimeType });
     const file = await getRepo().createFile({
       id: objectId,
-      userId: generation.userId,
-      kind: 'video',
+      userId: owner.userId,
+      kind,
       storageKey,
       mimeType,
       sizeBytes: buffer.length,
-      originalName: `clip-${generation.id.slice(0, 8)}.mp4`,
+      originalName: originalName || `clip-${owner.id.slice(0, 8)}.mp4`,
       storageProvider: storage.mode,
     });
     return file.id;
@@ -824,6 +852,405 @@ api.get('/generations/:id/download', requireAuth, async (req, res, next) => {
       });
     }
     return res.redirect(generation.videoUrl);
+  } catch (error) {
+    next(error);
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* AI Advertising Maker (talking-avatar adverts)                      */
+/* ------------------------------------------------------------------ */
+
+const AD_ACTIVE_STATUSES = new Set(['queued', 'processing']);
+const AD_PROMPT_MIN = 8;
+const AD_PROMPT_MAX = 800;
+const AD_SCRIPT_MIN = 10;
+const AD_SCRIPT_MAX = 1500;
+
+function advertisingStatus() {
+  let storageMode = null;
+  try {
+    storageMode = getStorage().mode;
+  } catch {
+    storageMode = null;
+  }
+  return advertisingProviderStatus({ storageMode, publicBaseUrl: publicBaseUrl() });
+}
+
+/**
+ * Public HTTPS URL for an uploaded input image that HeyGen fetches itself.
+ * R2 signed links are already absolute; local signed links are completed with
+ * PUBLIC_BASE_URL. Without a public base the caller reports media hosting as
+ * unavailable instead of guessing an origin.
+ */
+async function providerFetchUrl(file) {
+  const url = await signedUrlFor(file, { expiresInSeconds: 3600 });
+  if (!url) return null;
+  if (/^https?:\/\//i.test(url)) return url;
+  const base = String(publicBaseUrl() || '').replace(/\/+$/, '');
+  if (!base) return null;
+  return `${base}${url.startsWith('/') ? '' : '/'}${url}`;
+}
+
+async function publicAdvertisingJob(job) {
+  const [avatarUrl, productUrl, storedVideo] = await Promise.all([
+    fileUrl(job.avatarFileId, job.userId),
+    fileUrl(job.productFileId, job.userId),
+    job.videoFileId ? fileUrl(job.videoFileId, job.userId) : null,
+  ]);
+  const priceKobo = job.priceKobo ?? null;
+  return {
+    id: job.id,
+    title: job.title,
+    adPrompt: job.adPrompt,
+    script: job.script,
+    durationSeconds: job.durationSeconds,
+    aspectRatio: AD_ASPECT_RATIO,
+    resolution: AD_RESOLUTION,
+    voiceId: job.voiceId || null,
+    avatarName: job.avatarName || null,
+    avatarFileId: job.avatarFileId || null,
+    avatarUrl,
+    productName: job.productName || null,
+    productFileId: job.productFileId || null,
+    productUrl,
+    status: job.status,
+    providerId: job.providerId || HEYGEN_PROVIDER_ID,
+    providerName: job.providerName || HEYGEN_PROVIDER_NAME,
+    providerModel: job.providerModel || null,
+    providerTaskId: job.providerTaskId || null,
+    providerStatus: job.providerStatus || null,
+    progress: job.progress ?? null,
+    videoUrl: storedVideo || job.videoUrl || null,
+    thumbnailUrl: job.thumbnailUrl || null,
+    priceKobo,
+    priceStatus: priceKobo === null ? 'pending_provider_costs' : 'set',
+    failure: job.failure || null,
+    failureCode: job.failureCode || null,
+    message: job.message || null,
+    submittedAt: job.submittedAt || null,
+    completedAt: job.completedAt || null,
+    downloadUrl: `/api/advertising/jobs/${job.id}/download`,
+    createdAt: job.createdAt,
+    updatedAt: job.updatedAt,
+  };
+}
+
+async function refreshAdvertisingJob(job) {
+  if (!job || !AD_ACTIVE_STATUSES.has(job.status) || !job.providerTaskId) return job;
+  const credentials = heygenCredentials();
+  if (!credentials.configured) return job;
+  try {
+    const { normalized } = await fetchAdvertisingTask({ credentials, videoId: job.providerTaskId });
+    const now = new Date().toISOString();
+    job.providerStatus = normalized.providerStatus || job.providerStatus;
+    if (normalized.progress !== null && normalized.progress !== undefined) {
+      job.progress = Math.round(Math.max(0, Math.min(1, normalized.progress)) * 100);
+    }
+    if (normalized.status === 'completed') {
+      if (normalized.videoUrl) {
+        job.status = 'completed';
+        job.videoUrl = normalized.videoUrl;
+        job.thumbnailUrl = normalized.thumbnailUrl || job.thumbnailUrl;
+        job.completedAt = now;
+        job.failure = null;
+        job.failureCode = null;
+        job.message = 'Advertisement complete. Preview and download it below.';
+        const archived = await archiveVideo(job, normalized.videoUrl, {
+          kind: 'ad_video',
+          originalName: `advert-${job.id.slice(0, 8)}.mp4`,
+        });
+        if (archived) job.videoFileId = archived;
+      } else {
+        job.status = 'processing';
+        job.message = `${HEYGEN_PROVIDER_NAME} finished the render but has not returned a video link yet.`;
+      }
+    } else if (normalized.status === 'failed') {
+      job.status = 'failed';
+      job.videoUrl = null;
+      job.failure = normalized.failure || `${HEYGEN_PROVIDER_NAME} could not render this advertisement.`;
+      job.failureCode = normalized.failureCode || 'provider_failed';
+      job.message = job.failure;
+      job.completedAt = now;
+    } else if (normalized.status === 'processing') {
+      job.status = 'processing';
+      job.message = `${HEYGEN_PROVIDER_NAME} is rendering your advertisement.`;
+    }
+    job.updatedAt = now;
+  } catch (error) {
+    /* A failed status check must not fabricate progress or failure. */
+    job.lastProviderError = error?.message || `Could not refresh this advertisement with ${HEYGEN_PROVIDER_NAME}.`;
+    job.updatedAt = new Date().toISOString();
+  }
+  return job;
+}
+
+async function persistAdvertisingJob(job) {
+  return getRepo().updateAdvertisingJob(job.id, job.userId, {
+    status: job.status,
+    providerStatus: job.providerStatus ?? null,
+    progress: job.progress ?? null,
+    videoUrl: job.videoUrl ?? null,
+    videoFileId: job.videoFileId ?? null,
+    thumbnailUrl: job.thumbnailUrl ?? null,
+    completedAt: job.completedAt ?? null,
+    failure: job.failure ?? null,
+    failureCode: job.failureCode ?? null,
+    message: job.message ?? null,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+api.get('/advertising/catalog', requireAuth, (req, res) => {
+  const provider = advertisingStatus();
+  res.json({
+    currency: CURRENCY,
+    provider,
+    durations: AD_DURATIONS,
+    aspectRatio: AD_ASPECT_RATIO,
+    resolution: AD_RESOLUTION,
+    price: provider.price,
+  });
+});
+
+api.get('/advertising/voices', requireAuth, async (req, res, next) => {
+  try {
+    const credentials = heygenCredentials();
+    if (!credentials.configured) {
+      return res.status(503).json({
+        error: 'provider_not_connected',
+        message: 'Provider not connected: add HEYGEN_API_KEY in Settings → Environment variables to list HeyGen voices.',
+        provider: advertisingStatus(),
+      });
+    }
+    const voices = await listVoices({ credentials });
+    res.json({ voices, provider: advertisingStatus() });
+  } catch (error) {
+    if (error instanceof ProviderError) {
+      return res.status(502).json({
+        error: error.code || 'provider_error',
+        message: error.message,
+        provider: advertisingStatus(),
+      });
+    }
+    next(error);
+  }
+});
+
+api.post('/advertising/jobs', requireAuth, async (req, res, next) => {
+  try {
+    const repo = getRepo();
+    const title = String(req.body?.title || '').trim().slice(0, 120) || 'AI advertisement';
+    const adPrompt = String(req.body?.adPrompt || '').trim();
+    const script = String(req.body?.script || '').trim();
+    const durationSeconds = Number(req.body?.durationSeconds);
+    const voiceId = String(req.body?.voiceId || '').trim().slice(0, 160) || null;
+    const avatarFileId = String(req.body?.avatarFileId || '').trim();
+    const productFileId = String(req.body?.productFileId || '').trim();
+
+    if (adPrompt.length < AD_PROMPT_MIN) {
+      return res.status(400).json({
+        error: 'prompt_too_short',
+        message: 'Describe the advertisement in at least 8 characters.',
+      });
+    }
+    if (adPrompt.length > AD_PROMPT_MAX) {
+      return res.status(400).json({
+        error: 'prompt_too_long',
+        message: 'Keep the advertisement description under 800 characters.',
+      });
+    }
+    if (script.length < AD_SCRIPT_MIN) {
+      return res.status(400).json({
+        error: 'script_too_short',
+        message: 'Write what the avatar should say (at least 10 characters).',
+      });
+    }
+    if (script.length > AD_SCRIPT_MAX) {
+      return res.status(400).json({
+        error: 'script_too_long',
+        message: 'Keep the avatar script under 1,500 characters.',
+      });
+    }
+    if (!AD_DURATIONS.includes(durationSeconds)) {
+      return res.status(400).json({
+        error: 'invalid_duration',
+        message: `Choose ${AD_DURATIONS.slice(0, -1).join(', ')} or ${AD_DURATIONS[AD_DURATIONS.length - 1]} seconds for an advertisement.`,
+      });
+    }
+    if (!avatarFileId || !productFileId) {
+      return res.status(400).json({
+        error: 'invalid_image',
+        message: 'Upload both an avatar image and a product image to continue.',
+      });
+    }
+
+    /* Ownership is part of both lookups: another customer's file id returns null. */
+    const [avatarFile, productFile] = await Promise.all([
+      repo.getFile(avatarFileId, req.user.id),
+      repo.getFile(productFileId, req.user.id),
+    ]);
+    if (!avatarFile || avatarFile.kind !== 'avatar_image') {
+      return res.status(400).json({
+        error: 'invalid_avatar',
+        message: 'Upload the avatar image again as an avatar photo to continue.',
+      });
+    }
+    if (!productFile || productFile.kind !== 'product_image') {
+      return res.status(400).json({
+        error: 'invalid_product',
+        message: 'Upload the product image again as a product photo to continue.',
+      });
+    }
+
+    const provider = advertisingStatus();
+    if (provider.configured && provider.mediaHosting.ready && !voiceId) {
+      return res.status(400).json({
+        error: 'invalid_voice',
+        message: 'Choose a voice for the avatar before generating the advertisement.',
+      });
+    }
+
+    const job = {
+      id: crypto.randomUUID(),
+      userId: req.user.id,
+      title,
+      adPrompt,
+      script,
+      durationSeconds,
+      voiceId,
+      avatarFileId: avatarFile.id,
+      avatarName: avatarFile.originalName || null,
+      productFileId: productFile.id,
+      productName: productFile.originalName || null,
+      status: 'awaiting_provider',
+      providerId: HEYGEN_PROVIDER_ID,
+      providerName: HEYGEN_PROVIDER_NAME,
+      providerModel: provider.providerModel || null,
+      providerTaskId: null,
+      providerStatus: null,
+      progress: null,
+      videoFileId: null,
+      videoUrl: null,
+      thumbnailUrl: null,
+      priceKobo: null,
+      failure: null,
+      failureCode: null,
+      message: '',
+      submittedAt: null,
+      completedAt: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    /* Real provider boundary. Nothing is charged and no status is invented: the
+       job becomes "queued" only once HeyGen returns a video id, and becomes
+       "completed" only when HeyGen returns a real video file. */
+    if (!provider.configured) {
+      job.failureCode = 'provider_not_connected';
+      job.message = provider.message;
+    } else if (!provider.mediaHosting.ready) {
+      job.failureCode = 'media_hosting_unavailable';
+      job.message = provider.message;
+    } else {
+      try {
+        const [avatarUrl, productUrl] = await Promise.all([
+          providerFetchUrl(avatarFile),
+          providerFetchUrl(productFile),
+        ]);
+        if (!avatarUrl || !productUrl || !/^https:\/\//i.test(avatarUrl) || !/^https:\/\//i.test(productUrl)) {
+          job.failureCode = 'media_hosting_unavailable';
+          job.message = provider.message;
+        } else {
+          const submitted = await submitAdvertisingJob({
+            credentials: heygenCredentials(),
+            avatarImageUrl: avatarUrl,
+            productImageUrl: productUrl,
+            script,
+            voiceId,
+            title,
+          });
+          job.status = 'queued';
+          job.providerTaskId = submitted.providerTaskId;
+          job.providerStatus = submitted.status || null;
+          job.submittedAt = new Date().toISOString();
+          job.message = `Submitted to ${HEYGEN_PROVIDER_NAME} (${job.providerModel || 'Avatar Video v2'}). We keep checking its status until the advertisement is ready.`;
+        }
+      } catch (error) {
+        job.status = 'failed';
+        job.failureCode = error?.code || 'provider_error';
+        job.failure = error?.message || 'The avatar provider could not accept this job.';
+        job.message = job.failure;
+        job.completedAt = new Date().toISOString();
+      }
+    }
+
+    const saved = await repo.createAdvertisingJob(job);
+
+    res.status(202).json({
+      job: await publicAdvertisingJob(saved),
+      provider: advertisingStatus(),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+api.get('/advertising/jobs', requireAuth, async (req, res, next) => {
+  try {
+    const repo = getRepo();
+    /* Scoped to the signed-in user by the query itself. */
+    const own = await repo.listAdvertisingJobs(req.user.id, 50);
+
+    /* Refresh a few active jobs per request so status stays accurate. */
+    const active = own.filter((job) => AD_ACTIVE_STATUSES.has(job.status)).slice(0, 3);
+    for (const job of active) {
+      await refreshAdvertisingJob(job);
+      await persistAdvertisingJob(job);
+    }
+
+    const items = await Promise.all(own.map(publicAdvertisingJob));
+    res.json({ jobs: items, provider: advertisingStatus() });
+  } catch (error) {
+    next(error);
+  }
+});
+
+api.get('/advertising/jobs/:id', requireAuth, async (req, res, next) => {
+  try {
+    const repo = getRepo();
+    const job = await repo.getAdvertisingJob(req.params.id, req.user.id);
+    if (!job) {
+      return res.status(404).json({ error: 'not_found', message: 'That advertisement was not found.' });
+    }
+    if (AD_ACTIVE_STATUSES.has(job.status)) {
+      await refreshAdvertisingJob(job);
+      await persistAdvertisingJob(job);
+    }
+    res.json({ job: await publicAdvertisingJob(job), provider: advertisingStatus() });
+  } catch (error) {
+    next(error);
+  }
+});
+
+api.get('/advertising/jobs/:id/download', requireAuth, async (req, res, next) => {
+  try {
+    const job = await getRepo().getAdvertisingJob(req.params.id, req.user.id);
+    if (!job) {
+      return res.status(404).json({ error: 'not_found', message: 'That advertisement was not found.' });
+    }
+    /* Prefer the private archived copy; fall back to the provider's own link. */
+    if (job.videoFileId) {
+      const url = await fileUrl(job.videoFileId, req.user.id);
+      if (url) return res.redirect(url);
+    }
+    if (!job.videoUrl) {
+      return res.status(409).json({
+        error: 'no_video_file',
+        message: 'There is no advertisement video to download yet — the provider has not returned one.',
+      });
+    }
+    return res.redirect(job.videoUrl);
   } catch (error) {
     next(error);
   }
