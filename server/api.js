@@ -41,6 +41,15 @@ import {
   listVoices,
   submitAdvertisingJob,
 } from './services/providers/hygen.js';
+import {
+  AVATAR_APPEARANCE_MAX,
+  AVATAR_APPEARANCE_MIN,
+  AVATAR_DETAIL_MAX,
+  avatarGenerationStatus,
+  avatarImageCredentials,
+  buildAvatarPrompt,
+  generateAvatarImage,
+} from './services/providers/openaiImages.js';
 import { publicBaseUrl } from './media.js';
 import { getStorage } from './storage/index.js';
 import {
@@ -862,6 +871,8 @@ api.get('/generations/:id/download', requireAuth, async (req, res, next) => {
 /* ------------------------------------------------------------------ */
 
 const AD_ACTIVE_STATUSES = new Set(['queued', 'processing']);
+const AD_MODES = ['product_advertisement', 'general_explanation'];
+const AD_PRESENTER_MODES = ['myself', 'someone_else'];
 const AD_PROMPT_MIN = 8;
 const AD_PROMPT_MAX = 800;
 const AD_SCRIPT_MIN = 10;
@@ -914,6 +925,8 @@ async function publicAdvertisingJob(job) {
     productName: job.productName || null,
     productFileId: job.productFileId || null,
     productUrl,
+    adMode: job.adMode || 'product_advertisement',
+    presenterMode: job.presenterMode || null,
     status: job.status,
     providerId: job.providerId || HEYGEN_PROVIDER_ID,
     providerName: job.providerName || HEYGEN_PROVIDER_NAME,
@@ -1007,10 +1020,122 @@ api.get('/advertising/catalog', requireAuth, (req, res) => {
     currency: CURRENCY,
     provider,
     durations: AD_DURATIONS,
+    adModes: AD_MODES,
+    presenterModes: AD_PRESENTER_MODES,
     aspectRatio: AD_ASPECT_RATIO,
     resolution: AD_RESOLUTION,
     price: provider.price,
+    avatarProvider: avatarGenerationStatus(),
   });
+});
+
+api.get('/advertising/avatars/status', requireAuth, (req, res) => {
+  res.json({ provider: avatarGenerationStatus() });
+});
+
+/**
+ * Generate a fictional AI presenter image.
+ *
+ * Only a connected image-generation provider (OpenAI Images) can produce an
+ * avatar. Without OPENAI_API_KEY this returns 503 "Provider not connected" —
+ * no placeholder, stock or fake image is ever created. A generated image is
+ * validated like any upload, stored privately as an avatar_image owned by the
+ * signed-in customer, and returned with a short-lived signed URL for preview.
+ */
+api.post('/advertising/avatars/generate', requireAuth, async (req, res, next) => {
+  try {
+    const provider = avatarGenerationStatus();
+    if (!provider.configured) {
+      return res.status(503).json({
+        error: 'provider_not_connected',
+        message: provider.message,
+        provider,
+      });
+    }
+
+    const appearance = String(req.body?.appearance || '').trim();
+    const clothing = String(req.body?.clothing || '').trim();
+    const background = String(req.body?.background || '').trim();
+    const presentationStyle = String(req.body?.presentationStyle || '').trim();
+
+    if (appearance.length < AVATAR_APPEARANCE_MIN) {
+      return res.status(400).json({
+        error: 'avatar_description_required',
+        message: 'Describe the avatar you want (appearance) in at least 4 characters.',
+      });
+    }
+    if (
+      appearance.length > AVATAR_APPEARANCE_MAX ||
+      clothing.length > AVATAR_DETAIL_MAX ||
+      background.length > AVATAR_DETAIL_MAX ||
+      presentationStyle.length > AVATAR_DETAIL_MAX
+    ) {
+      return res.status(400).json({
+        error: 'avatar_description_too_long',
+        message:
+          'Keep the appearance under 400 characters and clothing, background and presentation style under 240 characters each.',
+      });
+    }
+
+    const prompt = buildAvatarPrompt({ appearance, clothing, background, presentationStyle });
+    const generated = await generateAvatarImage({
+      credentials: avatarImageCredentials(),
+      prompt,
+    });
+    const upload = parseUpload(
+      `data:${generated.mimeType};base64,${generated.buffer.toString('base64')}`,
+      { kind: 'avatar_image' },
+    );
+
+    const storage = getStorage();
+    const objectId = crypto.randomUUID();
+    const storageKey = buildStorageKey({
+      userId: req.user.id,
+      kind: 'avatar_image',
+      extension: upload.extension,
+      id: objectId,
+    });
+    await storage.putObject({
+      key: storageKey,
+      body: upload.buffer,
+      contentType: upload.mimeType,
+    });
+
+    const originalName = `ai-avatar-${new Date().toISOString().slice(0, 10)}.${upload.extension}`;
+    const file = await getRepo().createFile({
+      id: objectId,
+      userId: req.user.id,
+      kind: 'avatar_image',
+      storageKey,
+      mimeType: upload.mimeType,
+      sizeBytes: upload.sizeBytes,
+      originalName,
+      storageProvider: storage.mode,
+    });
+    const url = await signedUrlFor(file);
+
+    res.status(201).json({
+      avatar: {
+        ...publicFile(file, url),
+        source: 'ai',
+        name: originalName,
+        prompt,
+        providerId: provider.providerId,
+        providerName: provider.providerName,
+        providerModel: generated.providerModel,
+      },
+      provider: avatarGenerationStatus(),
+    });
+  } catch (error) {
+    if (error instanceof ProviderError) {
+      return res.status(502).json({
+        error: error.code || 'provider_error',
+        message: error.message,
+        provider: avatarGenerationStatus(),
+      });
+    }
+    next(error);
+  }
 });
 
 api.get('/advertising/voices', requireAuth, async (req, res, next) => {
@@ -1047,6 +1172,17 @@ api.post('/advertising/jobs', requireAuth, async (req, res, next) => {
     const voiceId = String(req.body?.voiceId || '').trim().slice(0, 160) || null;
     const avatarFileId = String(req.body?.avatarFileId || '').trim();
     const productFileId = String(req.body?.productFileId || '').trim();
+    const adMode = String(req.body?.adMode || '').trim() || 'product_advertisement';
+    const presenterModeRaw = String(req.body?.presenterMode || '').trim();
+    const presenterMode = AD_PRESENTER_MODES.includes(presenterModeRaw) ? presenterModeRaw : null;
+
+    if (!AD_MODES.includes(adMode)) {
+      return res.status(400).json({
+        error: 'invalid_ad_mode',
+        message: 'Choose either Product Advertisement or General Explanation.',
+      });
+    }
+    const requiresProduct = adMode === 'product_advertisement';
 
     if (adPrompt.length < AD_PROMPT_MIN) {
       return res.status(400).json({
@@ -1078,17 +1214,19 @@ api.post('/advertising/jobs', requireAuth, async (req, res, next) => {
         message: `Choose ${AD_DURATIONS.slice(0, -1).join(', ')} or ${AD_DURATIONS[AD_DURATIONS.length - 1]} seconds for an advertisement.`,
       });
     }
-    if (!avatarFileId || !productFileId) {
+    if (!avatarFileId || (requiresProduct && !productFileId)) {
       return res.status(400).json({
         error: 'invalid_image',
-        message: 'Upload both an avatar image and a product image to continue.',
+        message: requiresProduct
+          ? 'Upload both an avatar image and a product image to continue.'
+          : 'Upload an avatar image to continue.',
       });
     }
 
     /* Ownership is part of both lookups: another customer's file id returns null. */
     const [avatarFile, productFile] = await Promise.all([
       repo.getFile(avatarFileId, req.user.id),
-      repo.getFile(productFileId, req.user.id),
+      requiresProduct ? repo.getFile(productFileId, req.user.id) : Promise.resolve(null),
     ]);
     if (!avatarFile || avatarFile.kind !== 'avatar_image') {
       return res.status(400).json({
@@ -1096,7 +1234,7 @@ api.post('/advertising/jobs', requireAuth, async (req, res, next) => {
         message: 'Upload the avatar image again as an avatar photo to continue.',
       });
     }
-    if (!productFile || productFile.kind !== 'product_image') {
+    if (requiresProduct && (!productFile || productFile.kind !== 'product_image')) {
       return res.status(400).json({
         error: 'invalid_product',
         message: 'Upload the product image again as a product photo to continue.',
@@ -1119,10 +1257,12 @@ api.post('/advertising/jobs', requireAuth, async (req, res, next) => {
       script,
       durationSeconds,
       voiceId,
+      adMode,
+      presenterMode,
       avatarFileId: avatarFile.id,
       avatarName: avatarFile.originalName || null,
-      productFileId: productFile.id,
-      productName: productFile.originalName || null,
+      productFileId: productFile ? productFile.id : null,
+      productName: productFile ? productFile.originalName || null : null,
       status: 'awaiting_provider',
       providerId: HEYGEN_PROVIDER_ID,
       providerName: HEYGEN_PROVIDER_NAME,
@@ -1156,9 +1296,13 @@ api.post('/advertising/jobs', requireAuth, async (req, res, next) => {
       try {
         const [avatarUrl, productUrl] = await Promise.all([
           providerFetchUrl(avatarFile),
-          providerFetchUrl(productFile),
+          productFile ? providerFetchUrl(productFile) : Promise.resolve(null),
         ]);
-        if (!avatarUrl || !productUrl || !/^https:\/\//i.test(avatarUrl) || !/^https:\/\//i.test(productUrl)) {
+        const mediaReady =
+          Boolean(avatarUrl) &&
+          /^https:\/\//i.test(avatarUrl) &&
+          (!requiresProduct || (Boolean(productUrl) && /^https:\/\//i.test(productUrl)));
+        if (!mediaReady) {
           job.failureCode = 'media_hosting_unavailable';
           job.message = provider.message;
         } else {
@@ -1169,6 +1313,7 @@ api.post('/advertising/jobs', requireAuth, async (req, res, next) => {
             script,
             voiceId,
             title,
+            adMode,
           });
           job.status = 'queued';
           job.providerTaskId = submitted.providerTaskId;
