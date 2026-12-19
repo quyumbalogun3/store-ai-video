@@ -48,6 +48,9 @@ export const api = {
   topUp: (amountKobo) => request('/wallet/topup', { method: 'POST', body: { amountKobo } }),
   uploadFile: (payload) => request('/files', { method: 'POST', body: payload }),
   advertisingCatalog: () => request('/advertising/catalog'),
+  advertisingAvatarsStatus: () => request('/advertising/avatars/status'),
+  generateAdvertisingAvatar: (payload) =>
+    request('/advertising/avatars/generate', { method: 'POST', body: payload }),
   advertisingVoices: () => request('/advertising/voices'),
   advertisingJobs: () => request('/advertising/jobs'),
   advertisingJob: (id) => request(`/advertising/jobs/${id}`),
