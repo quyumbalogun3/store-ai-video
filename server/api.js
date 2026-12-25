@@ -50,6 +50,25 @@ import {
   buildAvatarPrompt,
   generateAvatarImage,
 } from './services/providers/openaiImages.js';
+import {
+  MAX_DURATION_SECONDS as STUDIO_MAX_DURATION_SECONDS,
+  estimateTtsCostKobo,
+} from './models.js';
+import {
+  INFINITETALK_MODEL_ID,
+  INFINITETALK_PROVIDER_ID,
+  INFINITETALK_PROVIDER_NAME,
+  fetchInfiniteTalkResult,
+  infiniteTalkStatus,
+  submitInfiniteTalk,
+} from './services/providers/infiniteTalk.js';
+import {
+  TtsNotConnectedError,
+  estimateSpeechSeconds,
+  measureWavDurationMs,
+  synthesizeSpeech,
+  ttsStatus,
+} from './services/providers/textToSpeech.js';
 import { publicBaseUrl } from './media.js';
 import { getStorage } from './storage/index.js';
 import {
@@ -188,28 +207,46 @@ function publicFile(file, url = null) {
 }
 
 async function publicGeneration(generation) {
-  const [thumbnail, storedVideo] = await Promise.all([
+  const [thumbnail, storedVideo, voiceUrl] = await Promise.all([
     fileUrl(generation.imageFileId, generation.userId),
     generation.videoFileId ? fileUrl(generation.videoFileId, generation.userId) : null,
+    generation.voiceFileId ? fileUrl(generation.voiceFileId, generation.userId) : null,
   ]);
   return {
     id: generation.id,
     prompt: generation.prompt,
+    script: generation.script ?? generation.prompt ?? null,
     modelId: generation.modelId,
     modelName: generation.modelName,
     durationSeconds: generation.durationSeconds,
     aspectRatio: generation.aspectRatio,
     status: generation.status,
     estimatedCostKobo: generation.estimatedCostKobo,
+    chargedKobo: Number(generation.chargedKobo || 0),
+    refundedKobo: Number(generation.refundedKobo || 0),
+    audioCostKobo: Number(generation.audioCostKobo || 0),
+    audioDurationMs: generation.audioDurationMs ?? null,
+    audioCharacters: generation.audioCharacters ?? null,
+    voiceId: generation.voiceId || null,
+    voiceName: generation.voiceName || null,
+    languageCode: generation.languageCode || null,
+    speakingStyle: generation.speakingStyle || null,
     createdAt: generation.createdAt,
+    completedAt: generation.completedAt || null,
     imageName: generation.imageName || null,
     imageFileId: generation.imageFileId || null,
+    voiceFileId: generation.voiceFileId || null,
     providerId: generation.providerId || null,
     providerName: generation.providerName || null,
     providerModel: generation.providerModel || null,
+    providerStatus: generation.providerStatus || null,
+    progress: generation.progress ?? null,
     thumbnail,
+    audioUrl: voiceUrl,
     videoUrl: storedVideo || generation.videoUrl || null,
     message: generation.message || null,
+    failure: generation.failure || null,
+    failureCode: generation.failureCode || null,
   };
 }
 
@@ -240,30 +277,41 @@ api.get('/health', async (req, res) => {
 });
 
 api.get('/catalog', (req, res) => {
+  const tts = ttsStatus();
+  const generator = infiniteTalkStatus();
   res.json({
     currency: CURRENCY,
-    /*
-     * Names and Naira prices are the product catalogue and are unchanged.
-     * providerAvailable/providerModel are read-only routing facts so the UI and
-     * tests can tell which provider serves each card, and which cards that
-     * provider cannot render at the card's version or duration.
-     */
-    models: MODELS.map((model) => {
-      const route = resolveRoute(model.id);
-      return {
-        ...model,
-        providerAvailable: route.enabled,
-        providerId: route.providerId,
-        providerName: route.providerName,
-        providerModel: route.providerModel,
-        providerDurations: route.durations,
-        providerNote: route.note,
-      };
-    }),
-    durations: DURATIONS,
+    /* The main AI Video Generator offers InfiniteTalk Fast (WaveSpeed AI) only.
+       The five earlier cards are kept in the data model but are no longer
+       selectable in the studio. */
+    models: MODELS.map((model) => ({ ...model })),
+    generator: {
+      modelId: INFINITETALK_MODEL_ID,
+      modelName: 'InfiniteTalk Fast',
+      providerId: INFINITETALK_PROVIDER_ID,
+      providerName: INFINITETALK_PROVIDER_NAME,
+      maxDurationSeconds: STUDIO_MAX_DURATION_SECONDS,
+      connected: generator.connected,
+      message: generator.message,
+      missingEnv: generator.missingEnv,
+    },
+    tts: {
+      providerId: tts.providerId,
+      providerName: tts.providerName,
+      connected: tts.connected,
+      message: tts.message,
+      missingEnv: tts.missingEnv,
+      voices: tts.voices,
+      languages: tts.languages,
+      styles: tts.styles,
+      minCharacters: tts.minCharacters,
+      maxCharacters: tts.maxCharacters,
+    },
+    durations: [5, 10],
     aspectRatios: ASPECT_RATIOS,
     integrations: {
-      video: videoProviderStatus(),
+      video: generator,
+      tts,
       payments: paymentStatus(),
     },
   });
@@ -598,14 +646,46 @@ async function archiveVideo(owner, videoUrl, { kind = 'video', originalName = nu
 }
 
 /**
- * Refreshes one generation from the provider that owns its card. Only ever
+ * Refunds a charge exactly once. Safe to call from polling retries: the refund
+ * reference is deterministic and a duplicate means it was already credited.
+ */
+async function refundGenerationCharge(generation, reason = 'render failed') {
+  const charged = Math.round(Number(generation.chargedKobo || 0));
+  const already = Math.round(Number(generation.refundedKobo || 0));
+  if (charged <= 0 || already >= charged) return generation;
+  try {
+    await getRepo().addTransaction({
+      userId: generation.userId,
+      kind: 'refund',
+      amountKobo: charged - already,
+      status: 'succeeded',
+      reference: `refund:${generation.id}`,
+      description: `Refund for ${generation.modelName || 'InfiniteTalk Fast'} job ${generation.id.slice(0, 8)} — ${reason}`,
+    });
+    generation.refundedKobo = charged;
+  } catch (error) {
+    if (error instanceof DbConflictError) {
+      generation.refundedKobo = charged;
+    } else {
+      throw error;
+    }
+  }
+  return generation;
+}
+
+/**
+ * Refreshes one generation from the provider that actually owns it. Only ever
  * called for jobs that were really submitted (they carry a providerTaskId) and
  * only while they are still active, so a finished job is never re-polled and a
- * job whose provider is not connected is never rewritten.
+ * job whose provider is not connected is never rewritten. Failed InfiniteTalk
+ * renders are refunded in the same step; no status is ever invented.
  */
 async function refreshGeneration(generation) {
   if (!generation || !ACTIVE_STATUSES.has(generation.status) || !generation.providerTaskId) {
     return generation;
+  }
+  if (generation.providerModel === INFINITETALK_MODEL_ID || generation.providerId === INFINITETALK_PROVIDER_ID) {
+    return refreshInfiniteTalkGeneration(generation);
   }
   if (!resolveRoute(generation.modelId)?.configured) return generation;
   const providerLabel = generation.providerName || 'The provider';
@@ -629,6 +709,7 @@ async function refreshGeneration(generation) {
       generation.videoUrl = null;
       generation.failure = result.failure || `${providerLabel} could not render this job.`;
       generation.message = generation.failure;
+      await refundGenerationCharge(generation, 'render failed');
     } else if (result.status === 'processing') {
       generation.message = `${providerLabel} is rendering your clip.`;
     }
@@ -637,6 +718,54 @@ async function refreshGeneration(generation) {
     /* A failed status check must not fabricate progress or failure. */
     generation.lastProviderError =
       error?.message || `Could not refresh this job with ${providerLabel}.`;
+    generation.updatedAt = new Date().toISOString();
+  }
+  return generation;
+}
+
+/** Polls WaveSpeed for an InfiniteTalk Fast task and mirrors its real state. */
+async function refreshInfiniteTalkGeneration(generation) {
+  const providerLabel = generation.providerName || INFINITETALK_PROVIDER_NAME;
+  try {
+    const result = await fetchInfiniteTalkResult({ taskId: generation.providerTaskId });
+    const now = new Date().toISOString();
+    generation.providerStatus = result.providerStatus || generation.providerStatus;
+    if (result.progress !== null && result.progress !== undefined) {
+      generation.progress = result.progress;
+    }
+    if (result.status === 'completed' && result.videoUrl) {
+      generation.status = 'completed';
+      generation.videoUrl = result.videoUrl;
+      generation.completedAt = now;
+      generation.failure = null;
+      generation.failureCode = null;
+      generation.message = 'Render complete. Your talking video is ready to preview and download.';
+      /* Keep a private archived copy so the download never depends on the
+         provider's temporary link. Best effort: failures keep the real URL. */
+      try {
+        const archived = await archiveVideo(generation, result.videoUrl, {
+          originalName: `infinitetalk-${generation.id.slice(0, 8)}.mp4`,
+        });
+        if (archived) generation.videoFileId = archived;
+      } catch (error) {
+        generation.lastProviderError = error?.message || null;
+      }
+    } else if (result.status === 'failed' || result.status === 'completed') {
+      /* "completed" without any video file is a provider failure, never a win. */
+      generation.status = 'failed';
+      generation.videoUrl = null;
+      generation.completedAt = now;
+      generation.failureCode = 'provider_failed';
+      generation.failure = result.failure || `${providerLabel} finished without returning a video file.`;
+      generation.message = generation.failure;
+      await refundGenerationCharge(generation, 'render failed');
+    } else if (result.status === 'queued' || result.status === 'processing') {
+      generation.status = result.status;
+      generation.message = `${providerLabel} is ${result.status === 'queued' ? 'queuing' : 'rendering'} your talking video.`;
+    }
+    generation.updatedAt = now;
+  } catch (error) {
+    generation.lastProviderError = error?.message || `Could not refresh this job with ${providerLabel}.`;
     generation.updatedAt = new Date().toISOString();
   }
   return generation;
@@ -651,8 +780,11 @@ async function persistGeneration(generation) {
     videoFileId: generation.videoFileId ?? null,
     completedAt: generation.completedAt ?? null,
     failure: generation.failure ?? null,
+    failureCode: generation.failureCode ?? null,
     message: generation.message ?? null,
     lastProviderError: generation.lastProviderError ?? null,
+    chargedKobo: Math.round(Number(generation.chargedKobo || 0)),
+    refundedKobo: Math.round(Number(generation.refundedKobo || 0)),
     updatedAt: new Date().toISOString(),
   });
 }
@@ -677,7 +809,7 @@ api.get('/generations', requireAuth, async (req, res, next) => {
 
     res.json({
       generations: items,
-      integration: videoProviderStatus(),
+      integration: { video: infiniteTalkStatus(), tts: ttsStatus() },
     });
   } catch (error) {
     next(error);
@@ -695,104 +827,347 @@ api.get('/generations/:id', requireAuth, async (req, res, next) => {
     await refreshGeneration(generation);
     await persistGeneration(generation);
 
-    res.json({ generation: await publicGeneration(generation), integration: videoProviderStatus() });
+    res.json({
+      generation: await publicGeneration(generation),
+      integration: { video: infiniteTalkStatus(), tts: ttsStatus() },
+    });
   } catch (error) {
     next(error);
   }
 });
 
-api.post('/generations', requireAuth, async (req, res, next) => {
+/* ------------------------------------------------------------------ */
+/* main AI Video Generator — InfiniteTalk Fast (WaveSpeed AI)          */
+/* with automatic voice generation (ElevenLabs)                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Price estimate before anything is generated: speech cost for the script
+ * length plus InfiniteTalk Fast cost for the expected speech length.
+ */
+api.post('/generations/estimate', (req, res) => {
+  const script = String(req.body?.script || '').replace(/\s+/g, ' ').trim();
+  const model = getModel(INFINITETALK_MODEL_ID);
+  const tts = ttsStatus();
+  const characters = script.length;
+  const estimatedSeconds = Math.max(1, Math.ceil(estimateSpeechSeconds(script) || 0));
+  const billableSeconds = Math.min(STUDIO_MAX_DURATION_SECONDS, estimatedSeconds);
+  const audioCostKobo = estimateTtsCostKobo(characters);
+  const videoCostKobo = estimateCostKobo(model, billableSeconds);
+  res.json({
+    characters,
+    estimatedSeconds,
+    withinDurationLimit: estimatedSeconds <= STUDIO_MAX_DURATION_SECONDS,
+    maxDurationSeconds: STUDIO_MAX_DURATION_SECONDS,
+    audioCostKobo,
+    videoCostKobo,
+    totalCostKobo: audioCostKobo + videoCostKobo,
+    currency: CURRENCY,
+    minCharacters: tts.minCharacters,
+    maxCharacters: tts.maxCharacters,
+  });
+});
+
+/**
+ * Generates the narration for a typed script. The audio is saved privately
+ * under the signed-in user and returned as a short-lived signed URL for
+ * preview; nothing is charged until the video itself is requested.
+ */
+api.post('/generations/voice', requireAuth, async (req, res, next) => {
   try {
-    const prompt = String(req.body?.prompt || '').trim();
-    const model = getModel(String(req.body?.modelId || ''));
-    const durationSeconds = Number(req.body?.durationSeconds);
-    const aspectRatio = ASPECT_RATIOS.includes(req.body?.aspectRatio)
-      ? req.body.aspectRatio
-      : ASPECT_RATIOS[0];
-    const imageDataUrl = String(req.body?.imageDataUrl || '');
-    const imageName = String(req.body?.imageName || 'source-image').slice(0, 120);
+    const script = String(req.body?.script || '').replace(/\s+/g, ' ').trim();
+    const voiceId = String(req.body?.voice || req.body?.voiceId || '').trim();
+    const languageCode = String(req.body?.language || 'auto').trim();
+    const styleId = String(req.body?.style || req.body?.speakingStyle || 'natural').trim();
+    const tts = ttsStatus();
 
-    if (prompt.length < 8) {
+    if (script.length < tts.minCharacters) {
       return res.status(400).json({
-        error: 'prompt_too_short',
-        message: 'Describe the video you want in at least 8 characters.',
+        error: 'script_too_short',
+        message: `Write at least ${tts.minCharacters} characters of script so the presenter has something to say.`,
       });
     }
-    if (prompt.length > 1200) {
+    if (script.length > tts.maxCharacters) {
       return res.status(400).json({
-        error: 'prompt_too_long',
-        message: 'Keep the prompt under 1,200 characters.',
+        error: 'script_too_long',
+        message: `Keep the script under ${tts.maxCharacters.toLocaleString()} characters.`,
       });
     }
-    if (!model) {
-      return res.status(400).json({ error: 'invalid_model', message: 'Choose a supported AI model.' });
-    }
-    /*
-     * Durations belong to the chosen card: Veo 3 Fast renders 8 s, Luma Ray 2
-     * renders 5 s or 9 s, and Kling, Runway and Seedance render 5 s or 10 s.
-     * An unsupported length is refused with that card's real options — it is
-     * never silently shortened or replaced with a different length.
-     */
-    const allowedDurations = durationsFor(model);
-    if (!allowedDurations.includes(durationSeconds)) {
+    const estimatedSeconds = Math.max(1, Math.ceil(estimateSpeechSeconds(script) || 0));
+    if (estimatedSeconds > STUDIO_MAX_DURATION_SECONDS) {
       return res.status(400).json({
-        error: 'invalid_duration',
-        message: `Choose ${formatDurations(allowedDurations)} for ${model.name}.`,
+        error: 'script_exceeds_max_duration',
+        message: `This script needs roughly ${estimatedSeconds} seconds of speech, over the 10-minute (600 second) limit. Shorten it — no voice was generated and nothing was charged.`,
       });
     }
-    if (!imageDataUrl) {
-      return res.status(400).json({
-        error: 'invalid_image',
-        message: 'Upload a PNG, JPG or WebP image to continue.',
+    const voice = tts.voices.find((item) => item.id === voiceId);
+    if (!voice) {
+      return res.status(400).json({ error: 'invalid_voice', message: 'Choose one of the available voices.' });
+    }
+    if (!tts.connected) {
+      return res.status(503).json({
+        error: 'provider_not_connected',
+        message: tts.message,
+        missingEnv: tts.missingEnv || [],
       });
     }
 
-    /* Real server-side validation of the bytes, not just the declared type. */
-    const upload = parseUpload(imageDataUrl, { kind: 'source_image' });
+    let speech;
+    try {
+      speech = await synthesizeSpeech({
+        text: script,
+        voiceId,
+        language: languageCode,
+        style: styleId,
+      });
+    } catch (error) {
+      if (error instanceof TtsNotConnectedError) {
+        return res.status(503).json({ error: 'provider_not_connected', message: error.message });
+      }
+      if (error instanceof ProviderError) {
+        return res.status(error.status === 503 ? 503 : 502).json({
+          error: error.code || 'tts_failed',
+          message: error.message,
+        });
+      }
+      throw error;
+    }
+
+    /* The measured audio must fit inside the 10-minute limit — never trimmed. */
+    if (speech.durationSeconds > STUDIO_MAX_DURATION_SECONDS) {
+      return res.status(400).json({
+        error: 'audio_exceeds_max_duration',
+        message: `The generated speech is ${Math.round(speech.durationSeconds)} seconds long, over the 10-minute (600 second) limit. Shorten the script and try again. No audio was saved and nothing was charged.`,
+        durationSeconds: speech.durationSeconds,
+      });
+    }
 
     const storage = getStorage();
     const objectId = crypto.randomUUID();
     const storageKey = buildStorageKey({
       userId: req.user.id,
-      kind: 'source_image',
-      extension: upload.extension,
+      kind: 'generated_audio',
+      extension: 'wav',
       id: objectId,
     });
-    await storage.putObject({
-      key: storageKey,
-      body: upload.buffer,
-      contentType: upload.mimeType,
-    });
-    const imageFile = await getRepo().createFile({
+    await storage.putObject({ key: storageKey, body: speech.buffer, contentType: 'audio/wav' });
+    const file = await getRepo().createFile({
       id: objectId,
       userId: req.user.id,
-      kind: 'source_image',
+      kind: 'generated_audio',
       storageKey,
-      mimeType: upload.mimeType,
-      sizeBytes: upload.sizeBytes,
-      originalName: imageName,
+      mimeType: 'audio/wav',
+      sizeBytes: speech.buffer.length,
+      originalName: `voice-${voice.id}.wav`,
       storageProvider: storage.mode,
     });
+    const url = await signedUrlFor(file);
+    const model = getModel(INFINITETALK_MODEL_ID);
 
-    const route = resolveRoute(model.id);
+    res.status(201).json({
+      audio: {
+        fileId: file.id,
+        url,
+        urlExpiresInSeconds: SIGNED_URL_TTL_SECONDS,
+        mimeType: 'audio/wav',
+        sizeBytes: file.sizeBytes,
+        durationMs: speech.durationMs,
+        durationSeconds: speech.durationSeconds,
+        chunks: speech.chunks,
+        characters: speech.characters,
+        voice: speech.voice,
+        language: speech.language,
+        style: speech.style,
+        providerId: speech.providerId,
+        providerName: speech.providerName,
+      },
+      estimate: {
+        audioCostKobo: estimateTtsCostKobo(speech.characters),
+        videoCostKobo: estimateCostKobo(model, Math.max(1, Math.ceil(speech.durationSeconds))),
+      },
+      integration: { video: infiniteTalkStatus(), tts: ttsStatus() },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * Generates the talking video: the uploaded image and the automatically
+ * generated speech are submitted together to InfiniteTalk Fast. The wallet is
+ * charged once, the job is refunded automatically if the provider fails, and a
+ * repeated request (same idempotency key or an unfinished job) is refused
+ * instead of charging twice.
+ */
+api.post('/generations', requireAuth, async (req, res, next) => {
+  try {
+    const model = getModel(INFINITETALK_MODEL_ID);
+    const script = String(req.body?.script || '').replace(/\s+/g, ' ').trim();
+    const prompt = String(req.body?.prompt || '').trim();
+    const voiceId = String(req.body?.voice || req.body?.voiceId || '').trim();
+    const languageCode = String(req.body?.language || 'auto').trim();
+    const styleId = String(req.body?.style || req.body?.speakingStyle || 'natural').trim();
+    const imageFileId = String(req.body?.imageFileId || '').trim();
+    const audioFileId = String(req.body?.audioFileId || '').trim();
+    const clientKey = String(req.body?.idempotencyKey || req.headers['idempotency-key'] || '')
+      .trim()
+      .slice(0, 80);
+    const tts = ttsStatus();
+
+    if (String(req.body?.modelId || INFINITETALK_MODEL_ID) !== INFINITETALK_MODEL_ID) {
+      return res.status(400).json({
+        error: 'invalid_model',
+        message: 'InfiniteTalk Fast is the only model available in the AI Video Generator.',
+      });
+    }
+    if (script.length < tts.minCharacters) {
+      return res.status(400).json({
+        error: 'script_too_short',
+        message: `Write at least ${tts.minCharacters} characters of script before generating the voice.`,
+      });
+    }
+    if (script.length > tts.maxCharacters) {
+      return res.status(400).json({
+        error: 'script_too_long',
+        message: `Keep the script under ${tts.maxCharacters.toLocaleString()} characters.`,
+      });
+    }
+    if (!imageFileId) {
+      return res.status(400).json({ error: 'invalid_image', message: 'Upload a JPG, PNG or WebP image to continue.' });
+    }
+    if (!audioFileId) {
+      return res.status(400).json({
+        error: 'missing_audio',
+        message: 'Generate the voice first — the narration is created automatically from your script.',
+      });
+    }
+
+    const repo = getRepo();
+    const [imageFile, audioFile] = await Promise.all([
+      repo.getFile(imageFileId, req.user.id),
+      repo.getFile(audioFileId, req.user.id),
+    ]);
+    if (!imageFile || imageFile.kind !== 'source_image') {
+      return res.status(400).json({ error: 'invalid_image', message: 'Upload a JPG, PNG or WebP image again before generating.' });
+    }
+    if (!audioFile || audioFile.kind !== 'generated_audio') {
+      return res.status(400).json({ error: 'invalid_audio', message: 'Generate the voice again before generating the video.' });
+    }
+
+    /* The stored speech is measured again here; the client's number is never trusted. */
+    let audioDurationMs = null;
+    try {
+      const stored = await getStorage().getObject({ key: audioFile.storageKey });
+      audioDurationMs = measureWavDurationMs(stored.body);
+    } catch (error) {
+      audioDurationMs = null;
+    }
+    if (!audioDurationMs) {
+      return res.status(422).json({
+        error: 'audio_unreadable',
+        message: 'The generated voice file could not be measured. Generate the voice again.',
+      });
+    }
+    const durationSeconds = Math.max(1, Math.ceil(audioDurationMs / 1000));
+    if (durationSeconds > STUDIO_MAX_DURATION_SECONDS) {
+      return res.status(400).json({
+        error: 'audio_exceeds_max_duration',
+        message: `The generated speech is ${durationSeconds} seconds long, over the 10-minute (600 second) limit. Shorten the script and generate the voice again. Nothing was charged.`,
+        durationSeconds,
+      });
+    }
+
+    /* Duplicate-request protection: same key returns the same job, and a
+       second unfinished render is refused instead of charging twice. */
+    if (clientKey) {
+      const existing = await repo.findGenerationByIdempotencyKey(req.user.id, clientKey);
+      if (existing) {
+        return res.status(200).json({
+          generation: await publicGeneration(existing),
+          duplicate: true,
+          integration: { video: infiniteTalkStatus(), tts: ttsStatus() },
+        });
+      }
+    }
+    const active = await repo.findActiveGeneration(req.user.id);
+    if (active) {
+      return res.status(409).json({
+        error: 'generation_in_progress',
+        message: 'You already have a talking video rendering. Wait for it to finish before starting another one.',
+        generation: await publicGeneration(active),
+      });
+    }
+
+    const provider = infiniteTalkStatus();
+    if (!provider.connected) {
+      return res.status(503).json({
+        error: 'provider_not_connected',
+        message: `${provider.message} Nothing was submitted and nothing was charged.`,
+        missingEnv: provider.missingEnv || [],
+      });
+    }
+
+    const generationId = crypto.randomUUID();
+    const videoCostKobo = estimateCostKobo(model, durationSeconds);
+    const audioCostKobo = estimateTtsCostKobo(script.length);
+    const totalCostKobo = videoCostKobo + audioCostKobo;
+
+    /* Charge once, atomically, before anything leaves the server. */
+    let charge;
+    try {
+      charge = await repo.debitWallet({
+        userId: req.user.id,
+        amountKobo: totalCostKobo,
+        reference: `charge:${generationId}`,
+        description: `InfiniteTalk Fast ${durationSeconds}s talking video + generated voice`,
+      });
+    } catch (error) {
+      if (error instanceof DbConflictError) {
+        return res.status(409).json({ error: 'duplicate_request', message: 'This generation request was already submitted.' });
+      }
+      throw error;
+    }
+    if (!charge.charged) {
+      return res.status(402).json({
+        error: 'insufficient_balance',
+        message: `Your wallet balance is ₦${((charge.balanceKobo || 0) / 100).toFixed(2)}, but this generation costs ₦${(totalCostKobo / 100).toFixed(2)}. Top up your wallet and try again. Nothing was submitted or charged.`,
+        neededKobo: totalCostKobo,
+        balanceKobo: charge.balanceKobo ?? 0,
+      });
+    }
+
+    const voice = tts.voices.find((item) => item.id === voiceId);
+    const nowIso = new Date().toISOString();
     const generation = {
-      id: crypto.randomUUID(),
+      id: generationId,
       userId: req.user.id,
-      prompt,
+      prompt: script,
+      script,
       modelId: model.id,
       modelName: model.name,
       durationSeconds,
-      aspectRatio,
-      imageName,
+      aspectRatio: 'auto',
+      imageName: imageFile.originalName || null,
       imageFileId: imageFile.id,
+      voiceFileId: audioFile.id,
+      voiceId: voice?.id || voiceId || null,
+      voiceName: voice?.name || null,
+      languageCode,
+      speakingStyle: styleId,
+      audioDurationMs,
+      audioCharacters: script.length,
+      audioCostKobo,
+      estimatedCostKobo: totalCostKobo,
+      chargedKobo: Math.round(Number(charge.amountKobo ?? totalCostKobo)),
+      refundedKobo: 0,
+      idempotencyKey: clientKey || null,
       status: 'awaiting_provider',
-      estimatedCostKobo: estimateCostKobo(model, durationSeconds),
       videoUrl: null,
       videoFileId: null,
       providerTaskId: null,
-      providerId: route?.providerId || null,
-      providerName: route?.providerName || null,
-      providerModel: route?.providerModel || null,
+      providerId: INFINITETALK_PROVIDER_ID,
+      providerName: INFINITETALK_PROVIDER_NAME,
+      providerModel: INFINITETALK_MODEL_ID,
       providerStatus: null,
       progress: null,
       failure: null,
@@ -800,43 +1175,69 @@ api.post('/generations', requireAuth, async (req, res, next) => {
       submittedAt: null,
       completedAt: null,
       message: '',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      createdAt: nowIso,
+      updatedAt: nowIso,
     };
 
-    // Real provider boundary. Nothing is charged and no status is invented: the
-    // job becomes "queued" only once the card's own provider returns a task id,
-    // and becomes "completed" only when that provider returns a video file.
+    /* WaveSpeed needs both inputs: short-lived HTTPS links when media hosting
+       is reachable, otherwise the exact bytes as a data URI. */
+    const mediaInput = async (file) => {
+      const url = await providerFetchUrl(file);
+      if (url && /^https:\/\//i.test(url)) return url;
+      const stored = await getStorage().getObject({ key: file.storageKey });
+      return `data:${file.mimeType};base64,${Buffer.from(stored.body).toString('base64')}`;
+    };
+
     try {
-      /* The provider needs the image bytes in-flight; they are never persisted
-         in the database, only in private object storage. */
-      const job = await submitVideoJob({ generation: { ...generation, imageDataUrl }, model });
+      const submitted = await submitInfiniteTalk({
+        image: await mediaInput(imageFile),
+        audio: await mediaInput(audioFile),
+        prompt,
+      });
       generation.status = 'queued';
-      generation.providerTaskId = job.providerTaskId;
-      generation.providerId = job.providerId;
-      generation.providerName = job.providerName;
-      generation.providerModel = job.providerModel;
+      generation.providerTaskId = submitted.providerTaskId;
+      generation.providerId = submitted.providerId || INFINITETALK_PROVIDER_ID;
+      generation.providerName = submitted.providerName || INFINITETALK_PROVIDER_NAME;
+      generation.providerModel = submitted.providerModel || INFINITETALK_MODEL_ID;
+      generation.providerStatus = submitted.providerStatus || null;
       generation.submittedAt = new Date().toISOString();
-      generation.message = `Submitted to ${job.providerName} (${job.providerModel}). We keep checking its status until the clip is ready.`;
+      generation.message = `Submitted to ${generation.providerName} (${INFINITETALK_MODEL_ID}). We keep checking until your talking video is ready.`;
+      await repo.createGeneration(generation);
+      return res.status(202).json({
+        generation: await publicGeneration(generation),
+        integration: { video: infiniteTalkStatus(), tts: ttsStatus() },
+      });
     } catch (error) {
-      if (error instanceof ProviderNotConnectedError || error instanceof ProviderModelUnavailableError) {
-        generation.status = 'awaiting_provider';
-        generation.failureCode = error.code;
-        generation.message = error.message;
-      } else {
-        generation.status = 'failed';
-        generation.failureCode = error?.code || 'provider_error';
-        generation.failure = error?.message || 'The video provider could not accept this job.';
-        generation.message = generation.failure;
-      }
+      /* The provider never accepted the job: refund immediately and record it. */
+      generation.status = 'failed';
+      generation.failureCode = error?.code || 'provider_error';
+      generation.failure = error?.message || 'The video provider could not accept this job.';
+      generation.message = generation.failure;
+      generation.completedAt = new Date().toISOString();
+      await refundGenerationCharge(generation, 'job was not accepted');
+      await repo.createGeneration(generation);
+      return res.status(error instanceof ProviderError && error.status === 400 ? 400 : 502).json({
+        error: generation.failureCode,
+        message: `${generation.failure} Your wallet was refunded.`,
+        generation: await publicGeneration(generation),
+      });
     }
+  } catch (error) {
+    next(error);
+  }
+});
 
-    await getRepo().createGeneration(generation);
-
-    res.status(202).json({
-      generation: await publicGeneration(generation),
-      integration: videoProviderStatus(),
-    });
+api.get('/generations/:id/audio', requireAuth, async (req, res, next) => {
+  try {
+    const generation = await getRepo().getGeneration(req.params.id, req.user.id);
+    if (!generation?.voiceFileId) {
+      return res.status(404).json({ error: 'not_found', message: 'No generated voice was found for that job.' });
+    }
+    const url = await fileUrl(generation.voiceFileId, req.user.id);
+    if (!url) {
+      return res.status(404).json({ error: 'not_found', message: 'The generated voice file is no longer available.' });
+    }
+    return res.redirect(url);
   } catch (error) {
     next(error);
   }
@@ -856,8 +1257,7 @@ api.get('/generations/:id/download', requireAuth, async (req, res, next) => {
     if (!generation.videoUrl) {
       return res.status(409).json({
         error: 'no_video_file',
-        message:
-          'There is no video file to download yet — video generation is not connected to a provider.',
+        message: 'There is no video file to download yet — the generation has not finished or it failed.',
       });
     }
     return res.redirect(generation.videoUrl);
