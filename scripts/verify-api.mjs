@@ -105,96 +105,73 @@ try {
   /* ---------------- catalog / integration honesty ---------------- */
   const catalog = await call('/api/catalog');
   check('GET /api/catalog returns 200', catalog.status === 200, String(catalog.status));
-  check(
-    'catalog exposes a model list with Naira currency',
-    Array.isArray(catalog.json?.models) && catalog.json.models.length >= 3,
-    JSON.stringify(catalog.json?.models?.length),
-  );
   check('catalog currency is NGN', catalog.json?.currency === 'NGN', catalog.json?.currency);
+
+  const generator = catalog.json?.generator || {};
   check(
-    'AI video integration reports NOT connected',
-    catalog.json?.integrations?.video?.connected === false,
-    JSON.stringify(catalog.json?.integrations?.video),
+    'main generator offers InfiniteTalk Fast only',
+    generator.modelId === 'wavespeed-ai/infinitetalk-fast' &&
+      generator.modelName === 'InfiniteTalk Fast' &&
+      generator.providerName === 'WaveSpeed AI',
+    JSON.stringify({ id: generator.modelId, name: generator.modelName, provider: generator.providerName }),
   );
   check(
-    'payment integration reports NOT connected',
+    'generator advertises a 10-minute (600 second) maximum',
+    generator.maxDurationSeconds === 600,
+    String(generator.maxDurationSeconds),
+  );
+  check('WaveSpeed AI integration reports NOT connected', generator.connected === false, JSON.stringify(generator.connected));
+  check(
+    'catalog tells the operator the exact env var needed for video',
+    (generator.missingEnv || []).includes('WAVESPEED_API_KEY'),
+    JSON.stringify(generator.missingEnv),
+  );
+
+  const tts = catalog.json?.tts || {};
+  check('catalog exposes the text-to-speech provider', tts.providerName === 'ElevenLabs', String(tts.providerName));
+  check('text-to-speech integration reports NOT connected', tts.connected === false, JSON.stringify(tts.connected));
+  check(
+    'catalog tells the operator the exact env var needed for speech',
+    (tts.missingEnv || []).includes('ELEVENLABS_API_KEY'),
+    JSON.stringify(tts.missingEnv),
+  );
+  check(
+    'catalog offers voices, languages and speaking styles',
+    (tts.voices || []).length >= 3 && (tts.languages || []).length >= 2 && (tts.styles || []).length >= 2,
+    `${tts.voices?.length}/${tts.languages?.length}/${tts.styles?.length}`,
+  );
+  check(
+    'script limits are published',
+    tts.minCharacters === 10 && tts.maxCharacters === 60000,
+    `${tts.minCharacters}/${tts.maxCharacters}`,
+  );
+  check(
+    'payments integration reports NOT connected',
     catalog.json?.integrations?.payments?.connected === false,
     JSON.stringify(catalog.json?.integrations?.payments),
   );
 
-  /* ---------------- multi-provider preparation ---------------- */
-  const video = catalog.json?.integrations?.video || {};
+  /* The five earlier cards remain in the data model with names, prices and
+     durations intact (Ads/Drama untouched) — the main studio just no longer offers them. */
   check(
-    'video integration reports one entry per official provider',
-    video.provider === 'multi-provider' &&
-      ['google', 'kling', 'runway', 'luma', 'byteplus'].every((id) => Boolean(video.providers?.[id])),
-    `${video.provider}/${Object.keys(video.providers || {}).join(',')}`,
+    'the five earlier cards survive with names, prices and durations intact',
+    JSON.stringify((catalog.json?.models || []).map((model) => [model.name, model.nairaPerSecond, model.durations])) ===
+      JSON.stringify([
+        ['Veo 3 Fast', 420, [8]],
+        ['Kling 2.1', 260, [5, 10]],
+        ['Runway Gen-4', 330, [5, 10]],
+        ['Luma Ray 2', 210, [5, 9]],
+        ['Seedance 1.0', 150, [5, 10]],
+      ]),
+    JSON.stringify((catalog.json?.models || []).map((model) => `${model.id}:${model.nairaPerSecond}`)),
   );
   check(
-    'catalog tells the operator the exact env vars needed',
-    [
-      'GOOGLE_SERVICE_ACCOUNT_JSON',
-      'GOOGLE_CLOUD_PROJECT',
-      'KLING_ACCESS_KEY',
-      'KLING_SECRET_KEY',
-      'RUNWAYML_API_SECRET',
-      'LUMA_API_KEY',
-      'ARK_API_KEY',
-    ].every((name) => (video.requiredEnv || []).includes(name)),
-    JSON.stringify(video.requiredEnv),
-  );
-  check(
-    'all five cards are enabled once their durations are approved',
-    JSON.stringify((video.models || []).filter((model) => model.enabled).map((model) => model.modelId)) ===
-      JSON.stringify(['veo-3-fast', 'kling-2-1', 'runway-gen4', 'luma-ray-2', 'seedance-1']),
-    JSON.stringify((video.models || []).map((model) => `${model.modelId}:${model.enabled}`)),
-  );
-  check(
-    'no card claims to be ready while no provider key is present',
-    video.readyModels.length === 0 && (video.models || []).every((model) => model.ready === false),
-    JSON.stringify(video.readyModels),
-  );
-  check(
-    'no card is held back for a duration its provider cannot serve',
-    (video.unavailableModels || []).every((entry) => !/second|duration/i.test(entry.reason || '')),
-    JSON.stringify(video.unavailableModels),
-  );
-  check(
-    'each card carries its approved durations',
-    JSON.stringify((catalog.json?.models || []).map((model) => model.durations)) ===
-      JSON.stringify([[8], [5, 10], [5, 10], [5, 9], [5, 10]]),
-    JSON.stringify((catalog.json?.models || []).map((model) => model.durations)),
-  );
-  check(
-    'all five model cards survive with their names intact',
-    JSON.stringify(catalog.json?.models?.map((model) => model.name)) ===
-      JSON.stringify(['Veo 3 Fast', 'Kling 2.1', 'Runway Gen-4', 'Luma Ray 2', 'Seedance 1.0']),
-    JSON.stringify(catalog.json?.models?.map((model) => model.name)),
-  );
-  check(
-    'displayed prices are unchanged',
-    JSON.stringify(catalog.json?.models?.map((model) => model.nairaPerSecond)) ===
-      JSON.stringify([420, 260, 330, 210, 150]),
-    JSON.stringify(catalog.json?.models?.map((model) => model.nairaPerSecond)),
-  );
-  check(
-    'every card names the provider that will render it',
-    (catalog.json?.models || []).every(
-      (model) =>
-        typeof model.providerAvailable === 'boolean' &&
-        typeof model.providerId === 'string' &&
-        typeof model.providerName === 'string',
-    ),
-    JSON.stringify((catalog.json?.models || []).map((model) => `${model.providerId}:${model.providerAvailable}`)),
-  );
-  check(
-    'the catalogue never leaks a provider secret',
+    'catalogue never leaks a provider secret',
     !JSON.stringify(catalog.json).includes('sk-') &&
       !JSON.stringify(catalog.json).includes('Bearer ') &&
-      !('apiKey' in video) &&
-      !('secret' in video) &&
-      !('token' in video),
-    Object.keys(video).join(','),
+      !('apiKey' in generator) && !('secret' in generator) && !('token' in generator) &&
+      !('apiKey' in tts) && !('secret' in tts) && !('token' in tts),
+    Object.keys(generator).join(','),
   );
 
   /* ---------------- accounts & sessions ---------------- */
@@ -236,191 +213,124 @@ try {
   const goodLogin = await call('/api/auth/login', { method: 'POST', body: { email, password } });
   check('correct password signs in', goodLogin.status === 200, String(goodLogin.status));
 
+  /* ---------------- estimate + automatic voice ---------------- */
+  const scriptText =
+    'Hello and welcome to Store AI Video. This presenter was created from a single photo and a typed script.';
+
+  const estimate = await call('/api/generations/estimate', { method: 'POST', body: { script: scriptText } });
+  check(
+    'POST /api/generations/estimate returns a price estimate',
+    estimate.status === 200 && estimate.json?.currency === 'NGN',
+    String(estimate.status),
+  );
+  check(
+    'estimate reports speech length and the 600 s limit',
+    estimate.json?.estimatedSeconds > 0 &&
+      estimate.json?.maxDurationSeconds === 600 &&
+      estimate.json?.withinDurationLimit === true,
+    JSON.stringify(estimate.json),
+  );
+  check(
+    'estimate splits voice and video costs in kobo',
+    estimate.json?.audioCostKobo > 0 &&
+      estimate.json?.videoCostKobo > 0 &&
+      estimate.json?.totalCostKobo === estimate.json.audioCostKobo + estimate.json.videoCostKobo,
+    JSON.stringify(estimate.json),
+  );
+
+  const longScript = 'The presenter keeps talking about the product. '.repeat(1200);
+  const overEstimate = await call('/api/generations/estimate', { method: 'POST', body: { script: longScript } });
+  check(
+    'estimate flags a script over the 10-minute limit',
+    overEstimate.status === 200 &&
+      overEstimate.json?.withinDurationLimit === false &&
+      (overEstimate.json?.estimatedSeconds || 0) > 600,
+    JSON.stringify(overEstimate.json?.estimatedSeconds),
+  );
+  check(
+    'over-limit estimate is never silently shortened to 600 s of speech',
+    (overEstimate.json?.estimatedSeconds || 0) > 600,
+    String(overEstimate.json?.estimatedSeconds),
+  );
+
+  const voiceAnon = await call('/api/generations/voice', {
+    method: 'POST',
+    body: { script: scriptText, voice: tts.voices?.[0]?.id || 'voice' },
+  });
+  check('voice generation requires authentication', voiceAnon.status === 401, String(voiceAnon.status));
+
+  const voice = await call('/api/generations/voice', {
+    method: 'POST',
+    cookie,
+    body: {
+      script: scriptText,
+      voice: tts.voices?.[0]?.id || 'voice',
+      language: 'auto',
+      style: tts.styles?.[0]?.id || 'natural',
+    },
+  });
+  check(
+    'voice generation reports the TTS provider is not connected',
+    voice.status === 503 && voice.json?.error === 'provider_not_connected',
+    `${voice.status} ${voice.json?.error}`,
+  );
+  check('no fake audio is returned without a provider', !voice.json?.audio);
+  check(
+    'voice not-connected response names the missing env var',
+    (voice.json?.missingEnv || []).includes('ELEVENLABS_API_KEY'),
+    JSON.stringify(voice.json?.missingEnv),
+  );
+
+  const shortVoice = await call('/api/generations/voice', {
+    method: 'POST',
+    cookie,
+    body: { script: 'hi', voice: tts.voices?.[0]?.id || 'voice' },
+  });
+  check(
+    'too-short script is rejected before speech generation',
+    shortVoice.status === 400 && shortVoice.json?.error === 'script_too_short',
+    `${shortVoice.status} ${shortVoice.json?.error}`,
+  );
+
+  const badVoice = await call('/api/generations/voice', {
+    method: 'POST',
+    cookie,
+    body: { script: scriptText, voice: 'not-a-real-voice' },
+  });
+  check(
+    'an unknown voice is rejected',
+    badVoice.status === 400 && badVoice.json?.error === 'invalid_voice',
+    `${badVoice.status} ${badVoice.json?.error}`,
+  );
+
   /* ---------------- generation: honest not-connected behaviour ---------------- */
-  const modelId = catalog.json?.models?.find((model) => model.id === 'kling-2-1')?.id;
-  const create = await call('/api/generations', {
+  const upload = await call('/api/files', {
     method: 'POST',
     cookie,
-    body: {
-      prompt: 'Slow cinematic push in on the subject while dust drifts through light',
-      modelId,
-      durationSeconds: catalog.json?.durations?.[0],
-      aspectRatio: '16:9',
-      imageName: 'portrait.png',
-      imageDataUrl: PNG,
-    },
+    body: { kind: 'source_image', dataUrl: PNG, filename: 'portrait.png' },
   });
-  check('POST /api/generations accepts a valid job', create.status === 202, String(create.status));
   check(
-    'job is NOT marked ready/rendered without a provider',
-    create.json?.generation?.status === 'awaiting_provider',
-    create.json?.generation?.status,
+    'source image uploads for the studio',
+    upload.status === 201 && Boolean(upload.json?.file?.id),
+    `${upload.status} ${JSON.stringify(upload.json)}`,
   );
-  check('no fabricated video URL is returned', create.json?.generation?.videoUrl === null);
-  check(
-    'job response repeats the not-connected integration state',
-    create.json?.integration?.connected === false,
-  );
+  const imageFileId = upload.json?.file?.id;
 
-  const list = await call('/api/generations', { cookie });
-  check('job appears in the user history', list.json?.generations?.length === 1);
-  const jobId = list.json?.generations?.[0]?.id;
-
-  const download = await call(`/api/generations/${jobId}/download`, { cookie });
-  check(
-    'download refuses to serve a video that was never rendered',
-    download.status === 409 && download.json?.error === 'no_video_file',
-    `${download.status} ${download.json?.error}`,
-  );
-
-  const invalid = await call('/api/generations', {
+  const otherModel = await call('/api/generations', {
     method: 'POST',
     cookie,
-    body: { prompt: 'short', modelId, durationSeconds: 5, imageDataUrl: PNG },
-  });
-  check('too-short prompt is rejected', invalid.status === 400, String(invalid.status));
-
-  /* ---------------- creation contract: durations + required fields ---------------- */
-  check(
-    'catalogue offers the union of every card duration',
-    JSON.stringify(catalog.json?.durations) === JSON.stringify([5, 8, 9, 10]),
-    JSON.stringify(catalog.json?.durations),
-  );
-
-  for (const seconds of [5, 10]) {
-    const job = await call('/api/generations', {
-      method: 'POST',
-      cookie,
-      body: {
-        prompt: `A ${seconds} second clip of the subject turning slowly toward camera`,
-        modelId,
-        durationSeconds: seconds,
-        aspectRatio: '9:16',
-        imageDataUrl: PNG,
-        imageName: 'portrait.webp',
-      },
-    });
-    check(
-      `${seconds}-second jobs are accepted`,
-      job.status === 202 && job.json?.generation?.durationSeconds === seconds,
-      `${job.status} ${job.json?.generation?.durationSeconds}`,
-    );
-    check(
-      `${seconds}-second job is still not rendered without a provider`,
-      job.json?.generation?.status === 'awaiting_provider',
-      job.json?.generation?.status,
-    );
-  }
-
-  const badDuration = await call('/api/generations', {
-    method: 'POST',
-    cookie,
-    body: {
-      prompt: 'A clip of the subject turning slowly toward camera',
-      modelId,
-      durationSeconds: 7,
-      imageDataUrl: PNG,
-    },
+    body: { modelId: 'veo-3-fast', script: scriptText, voice: 'voice', imageFileId, audioFileId: 'any' },
   });
   check(
-    'unsupported duration is rejected',
-    badDuration.status === 400 && badDuration.json?.error === 'invalid_duration',
-    `${badDuration.status} ${badDuration.json?.error}`,
-  );
-
-  /*
-   * Durations follow the card: Veo 3 Fast is 8 s only, Luma Ray 2 is 5 s or
-   * 9 s. A length a card does not render is refused with that card's real
-   * options and is never quietly shortened to fit.
-   */
-  const veoModel = catalog.json?.models?.find((model) => model.id === 'veo-3-fast');
-  const lumaModel = catalog.json?.models?.find((model) => model.id === 'luma-ray-2');
-  check(
-    'Veo 3 Fast advertises only its approved 8 second option',
-    JSON.stringify(veoModel?.durations) === JSON.stringify([8]),
-    JSON.stringify(veoModel?.durations),
-  );
-  check(
-    'Luma Ray 2 advertises 5 and 9 seconds',
-    JSON.stringify(lumaModel?.durations) === JSON.stringify([5, 9]),
-    JSON.stringify(lumaModel?.durations),
-  );
-
-  const veoFive = await call('/api/generations', {
-    method: 'POST',
-    cookie,
-    body: {
-      prompt: 'A clip of the subject turning slowly toward camera',
-      modelId: 'veo-3-fast',
-      durationSeconds: 5,
-      imageDataUrl: PNG,
-    },
-  });
-  check(
-    'Veo 3 Fast refuses 5 seconds instead of shortening the order',
-    veoFive.status === 400 &&
-      veoFive.json?.error === 'invalid_duration' &&
-      /8 seconds/.test(veoFive.json?.message || ''),
-    `${veoFive.status} ${veoFive.json?.message}`,
-  );
-
-  const lumaTen = await call('/api/generations', {
-    method: 'POST',
-    cookie,
-    body: {
-      prompt: 'A clip of the subject turning slowly toward camera',
-      modelId: 'luma-ray-2',
-      durationSeconds: 10,
-      imageDataUrl: PNG,
-    },
-  });
-  check(
-    'Luma Ray 2 refuses 10 seconds instead of trimming it to 9',
-    lumaTen.status === 400 && lumaTen.json?.error === 'invalid_duration',
-    `${lumaTen.status} ${lumaTen.json?.message}`,
-  );
-
-  const veoEight = await call('/api/generations', {
-    method: 'POST',
-    cookie,
-    body: {
-      prompt: 'A clip of the subject turning slowly toward camera',
-      modelId: 'veo-3-fast',
-      durationSeconds: 8,
-      imageDataUrl: PNG,
-    },
-  });
-  check(
-    'Veo 3 Fast accepts its approved 8 second option',
-    veoEight.status === 202 && veoEight.json?.generation?.durationSeconds === 8,
-    `${veoEight.status} ${veoEight.json?.generation?.durationSeconds}`,
-  );
-
-  const lumaNine = await call('/api/generations', {
-    method: 'POST',
-    cookie,
-    body: {
-      prompt: 'A clip of the subject turning slowly toward camera',
-      modelId: 'luma-ray-2',
-      durationSeconds: 9,
-      imageDataUrl: PNG,
-    },
-  });
-  check(
-    'Luma Ray 2 accepts its 9 second option',
-    lumaNine.status === 202 && lumaNine.json?.generation?.durationSeconds === 9,
-    `${lumaNine.status} ${lumaNine.json?.generation?.durationSeconds}`,
+    'any model other than InfiniteTalk Fast is refused',
+    otherModel.status === 400 && otherModel.json?.error === 'invalid_model',
+    `${otherModel.status} ${otherModel.json?.error}`,
   );
 
   const noImage = await call('/api/generations', {
     method: 'POST',
     cookie,
-    body: {
-      prompt: 'A clip of the subject turning slowly toward camera',
-      modelId,
-      durationSeconds: 5,
-      imageDataUrl: '',
-    },
+    body: { script: scriptText, voice: 'voice', imageFileId: '', audioFileId: 'any' },
   });
   check(
     'missing image is rejected',
@@ -428,29 +338,67 @@ try {
     `${noImage.status} ${noImage.json?.error}`,
   );
 
-  const noPrompt = await call('/api/generations', {
+  const noAudio = await call('/api/generations', {
     method: 'POST',
     cookie,
-    body: { prompt: '   ', modelId, durationSeconds: 5, imageDataUrl: PNG },
+    body: { script: scriptText, voice: 'voice', imageFileId },
   });
   check(
-    'missing prompt is rejected',
-    noPrompt.status === 400 && noPrompt.json?.error === 'prompt_too_short',
-    `${noPrompt.status} ${noPrompt.json?.error}`,
+    'missing generated voice is rejected before any charge',
+    noAudio.status === 400 && noAudio.json?.error === 'missing_audio',
+    `${noAudio.status} ${noAudio.json?.error}`,
   );
 
-  const webp = await call('/api/generations', {
+  const shortScript = await call('/api/generations', {
     method: 'POST',
     cookie,
-    body: {
-      prompt: 'The product rotates as light sweeps across its glossy surface',
-      modelId,
-      durationSeconds: 10,
-      imageDataUrl: WEBP,
-      imageName: 'product.webp',
-    },
+    body: { script: 'short', voice: 'voice', imageFileId, audioFileId: 'any' },
   });
-  check('WebP uploads are accepted', webp.status === 202, `${webp.status} ${webp.json?.error}`);
+  check(
+    'too-short script is rejected',
+    shortScript.status === 400 && shortScript.json?.error === 'script_too_short',
+    `${shortScript.status} ${shortScript.json?.error}`,
+  );
+
+  const overLong = await call('/api/generations', {
+    method: 'POST',
+    cookie,
+    body: { script: 'word '.repeat(15000), voice: 'voice', imageFileId, audioFileId: 'any' },
+  });
+  check(
+    'over-long script is rejected',
+    overLong.status === 400 && overLong.json?.error === 'script_too_long',
+    `${overLong.status} ${overLong.json?.error}`,
+  );
+
+  const badImage = await call('/api/generations', {
+    method: 'POST',
+    cookie,
+    body: { script: scriptText, voice: 'voice', imageFileId: 'not-a-real-file', audioFileId: 'not-a-real-file' },
+  });
+  check(
+    'an unowned image reference is refused',
+    badImage.status === 400 && badImage.json?.error === 'invalid_image',
+    `${badImage.status} ${badImage.json?.error}`,
+  );
+
+  const badAudio = await call('/api/generations', {
+    method: 'POST',
+    cookie,
+    body: { script: scriptText, voice: 'voice', imageFileId, audioFileId: imageFileId },
+  });
+  check(
+    'a source image cannot pose as generated speech',
+    badAudio.status === 400 && badAudio.json?.error === 'invalid_audio',
+    `${badAudio.status} ${badAudio.json?.error}`,
+  );
+
+  const list = await call('/api/generations', { cookie });
+  check(
+    'no job is created while the provider is not connected',
+    list.status === 200 && (list.json?.generations || []).length === 0,
+    JSON.stringify(list.json?.generations?.length),
+  );
 
   /* ---------------- wallet: Naira ledger, no fake funding ---------------- */
   const wallet = await call('/api/wallet', { cookie });
