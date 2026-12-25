@@ -155,15 +155,62 @@ export function createJsonRepo() {
       });
     },
 
+    async debitWallet({ userId, amountKobo, reference, description = null, kind = 'charge' }) {
+      const amount = Math.max(0, Math.round(Number(amountKobo) || 0));
+      if (amount <= 0) return { charged: true, amountKobo: 0, balanceKobo: (await load()).users.find((u) => u.id === userId)?.walletBalanceKobo ?? 0 };
+      return mutate((db) => {
+        db.transactions ??= [];
+        if (db.transactions.some((row) => row.reference === reference)) {
+          throw new DbConflictError('That transaction reference was already recorded.', { code: 'duplicate_reference' });
+        }
+        const user = db.users.find((entry) => entry.id === userId);
+        const balance = user?.walletBalanceKobo ?? 0;
+        if (!user || balance < amount) {
+          return { charged: false, amountKobo: amount, balanceKobo: balance };
+        }
+        user.walletBalanceKobo = balance - amount;
+        const row = {
+          id: randomUUID(),
+          userId,
+          kind,
+          amountKobo: -amount,
+          status: 'succeeded',
+          reference,
+          description,
+          createdAt: now(),
+        };
+        db.transactions.push(row);
+        return { charged: true, amountKobo: amount, balanceKobo: user.walletBalanceKobo, transaction: { ...row } };
+      });
+    },
+
     // ── generations ─────────────────────────────────────────────────────────
     async createGeneration(generation) {
       return mutate((db) => {
         db.generations ??= [];
+        if (generation.idempotencyKey && db.generations.some((row) => row.userId === generation.userId && row.idempotencyKey === generation.idempotencyKey)) {
+          throw new DbConflictError('That request was already submitted.', { code: 'duplicate_idempotency_key' });
+        }
         const stamp = now();
         const row = { id: randomUUID(), createdAt: stamp, updatedAt: stamp, ...generation };
         db.generations.push(row);
         return { ...row };
       });
+    },
+
+    async findGenerationByIdempotencyKey(userId, key) {
+      if (!key) return null;
+      const db = await load();
+      const row = db.generations.find((entry) => entry.userId === userId && entry.idempotencyKey === key);
+      return row ? { ...row } : null;
+    },
+
+    async findActiveGeneration(userId) {
+      const db = await load();
+      const row = db.generations
+        .filter((entry) => entry.userId === userId && (entry.status === 'queued' || entry.status === 'processing') && entry.providerModel === 'wavespeed-ai/infinitetalk-fast')
+        .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))[0];
+      return row ? { ...row } : null;
     },
 
     async getGeneration(id, userId) {

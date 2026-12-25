@@ -28,11 +28,16 @@ export const VIDEO_MIME = {
   'video/mp4': 'mp4',
 };
 
+export const AUDIO_MIME = {
+  'audio/wav': 'wav',
+};
+
 export const ALLOWED_BY_KIND = {
   source_image: IMAGE_MIME,
   avatar_image: IMAGE_MIME,
   product_image: IMAGE_MIME,
   video: VIDEO_MIME,
+  generated_audio: AUDIO_MIME,
 };
 
 export const LIMIT_BY_KIND = {
@@ -40,6 +45,8 @@ export const LIMIT_BY_KIND = {
   avatar_image: IMAGE_LIMIT_BYTES,
   product_image: IMAGE_LIMIT_BYTES,
   video: VIDEO_LIMIT_BYTES,
+  /* 600 s of 16 kHz 16-bit mono PCM is ~18.3 MB; leave room for the WAV header. */
+  generated_audio: 64 * 1024 * 1024,
 };
 
 const startsWith = (buffer, bytes) => bytes.every((byte, index) => buffer[index] === byte);
@@ -50,6 +57,7 @@ export function sniffMime(buffer) {
   if (startsWith(buffer, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png';
   if (startsWith(buffer, [0xff, 0xd8, 0xff])) return 'image/jpeg';
   if (buffer.toString('latin1', 0, 4) === 'RIFF' && buffer.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+  if (buffer.toString('latin1', 0, 4) === 'RIFF' && buffer.toString('latin1', 8, 12) === 'WAVE') return 'audio/wav';
   const boxType = buffer.toString('latin1', 4, 8);
   if (boxType === 'ftyp' || boxType === 'styp' || boxType === 'moov') return 'video/mp4';
   return null;
@@ -90,7 +98,8 @@ export function parseUpload(dataUrl, { kind = 'source_image' } = {}) {
 
   const sniffed = sniffMime(buffer);
   if (!sniffed || !allowed[sniffed]) {
-    const expected = kind === 'video' ? 'MP4 video' : 'JPG, PNG or WebP image';
+    const expected =
+      kind === 'video' ? 'MP4 video' : kind === 'generated_audio' ? 'WAV audio file' : 'JPG, PNG or WebP image';
     throw new StorageValidationError(`That file type is not supported. Use a ${expected}.`, {
       code: 'unsupported_type',
       status: 415,
@@ -109,7 +118,12 @@ export function parseUpload(dataUrl, { kind = 'source_image' } = {}) {
 /** Object keys are generated server-side from the owner id; never from a filename. */
 export function buildStorageKey({ userId, kind, extension, id }) {
   const safeUser = String(userId).replace(/[^A-Za-z0-9-]/g, '');
-  const safeKind = kind === 'video' || kind === 'ad_video' ? 'videos' : 'images';
+  const safeKind =
+    kind === 'video' || kind === 'ad_video'
+      ? 'videos'
+      : kind === 'generated_audio'
+        ? 'audio'
+        : 'images';
   const safeId = String(id).replace(/[^A-Za-z0-9-]/g, '');
   return `users/${safeUser}/${safeKind}/${safeId}.${extension}`;
 }

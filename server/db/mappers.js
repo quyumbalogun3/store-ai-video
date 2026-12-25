@@ -65,6 +65,19 @@ const GENERATION_FIELDS = {
   message: 'message',
   submittedAt: 'submitted_at',
   completedAt: 'completed_at',
+  /* InfiniteTalk Fast + automatic voice (migration 0004) */
+  script: 'script',
+  voiceFileId: 'voice_file_id',
+  voiceId: 'voice_id',
+  voiceName: 'voice_name',
+  languageCode: 'language_code',
+  speakingStyle: 'speaking_style',
+  audioDurationMs: 'audio_duration_ms',
+  audioCharacters: 'audio_characters',
+  audioCostKobo: 'audio_cost_kobo',
+  chargedKobo: 'charged_kobo',
+  refundedKobo: 'refunded_kobo',
+  idempotencyKey: 'idempotency_key',
 };
 
 export function toGeneration(row) {
@@ -94,6 +107,18 @@ export function toGeneration(row) {
     message: row.message,
     submittedAt: iso(row.submitted_at),
     completedAt: iso(row.completed_at),
+    script: row.script ?? null,
+    voiceFileId: row.voice_file_id ?? null,
+    voiceId: row.voice_id ?? null,
+    voiceName: row.voice_name ?? null,
+    languageCode: row.language_code ?? null,
+    speakingStyle: row.speaking_style ?? null,
+    audioDurationMs: row.audio_duration_ms == null ? null : Number(row.audio_duration_ms),
+    audioCharacters: row.audio_characters == null ? null : Number(row.audio_characters),
+    audioCostKobo: numberOrZero(row.audio_cost_kobo),
+    chargedKobo: numberOrZero(row.charged_kobo),
+    refundedKobo: numberOrZero(row.refunded_kobo),
+    idempotencyKey: row.idempotency_key ?? null,
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   };

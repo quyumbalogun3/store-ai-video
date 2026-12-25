@@ -269,8 +269,13 @@ export function createPostgresRepo({ connectionString, label = 'supabase', ssl: 
       const conn = await client.connect();
       try {
         await conn.query('begin');
+        /* A credit with a negative amount (a charge) must never be applied as a
+           top-up; only positive topups/refunds raise the balance. */
+        if (transaction.status === 'succeeded' && transaction.kind === 'charge' && Number(transaction.amountKobo) > 0) {
+          throw new DbConflictError('Charges must be recorded through debitWallet.', { code: 'invalid_charge' });
+        }
         const { rows } = await conn.query(text, params);
-        if (rows[0].status === 'succeeded' && (rows[0].kind === 'topup' || rows[0].kind === 'refund')) {
+        if (rows[0].status === 'succeeded' && (rows[0].kind === 'topup' || rows[0].kind === 'refund') && Number(rows[0].amount_kobo) > 0) {
           await conn.query(
             `update public.profiles
                 set wallet_balance_kobo = wallet_balance_kobo + $1, updated_at = now()
@@ -288,11 +293,78 @@ export function createPostgresRepo({ connectionString, label = 'supabase', ssl: 
       }
     },
 
+    /**
+     * Atomic wallet charge. Returns { charged: false, balanceKobo } when the
+     * balance does not cover the amount (the balance is never allowed to go
+     * negative). A repeated reference throws DbConflictError so a retried
+     * request can never be charged twice.
+     */
+    async debitWallet({ userId, amountKobo, reference, description = null, kind = 'charge' }) {
+      const amount = Math.max(0, Math.round(Number(amountKobo) || 0));
+      if (!UUID_RE.test(String(userId))) return { charged: false, balanceKobo: 0 };
+      if (amount <= 0) return { charged: true, balanceKobo: (await repo.getWallet(userId)).balanceKobo, amountKobo: 0 };
+      const client = await ensurePool();
+      const conn = await client.connect();
+      try {
+        await conn.query('begin');
+        const debit = await conn.query(
+          `update public.profiles
+              set wallet_balance_kobo = wallet_balance_kobo - $1, updated_at = now()
+            where id = $2 and wallet_balance_kobo >= $1
+        returning wallet_balance_kobo`,
+          [amount, userId],
+        );
+        if (!debit.rows.length) {
+          const current = await conn.query('select wallet_balance_kobo from public.profiles where id = $1', [userId]);
+          await conn.query('rollback');
+          return { charged: false, balanceKobo: Number(current.rows[0]?.wallet_balance_kobo ?? 0), amountKobo: amount };
+        }
+        const inserted = await conn.query(
+          `insert into public.wallet_transactions (user_id, kind, amount_kobo, status, reference, description)
+           values ($1, $2, $3, 'succeeded', $4, $5)
+           returning *`,
+          [userId, kind, -amount, reference, description],
+        );
+        await conn.query('commit');
+        return {
+          charged: true,
+          amountKobo: amount,
+          balanceKobo: Number(debit.rows[0].wallet_balance_kobo),
+          transaction: toTransaction(inserted.rows[0]),
+        };
+      } catch (error) {
+        await conn.query('rollback').catch(() => {});
+        throw translate(error);
+      } finally {
+        conn.release();
+      }
+    },
+
     // ── generations ─────────────────────────────────────────────────────────
     async createGeneration(generation) {
       const values = generationColumns(generation);
       const { text, params } = insertSql('public.generations', values);
       const { rows } = await run(text, params);
+      return toGeneration(rows[0]);
+    },
+
+    async findGenerationByIdempotencyKey(userId, key) {
+      if (!UUID_RE.test(String(userId)) || !key) return null;
+      const { rows } = await run(
+        'select * from public.generations where user_id = $1 and idempotency_key = $2 limit 1',
+        [userId, String(key)],
+      );
+      return toGeneration(rows[0]);
+    },
+
+    async findActiveGeneration(userId) {
+      if (!UUID_RE.test(String(userId))) return null;
+      const { rows } = await run(
+        `select * from public.generations
+          where user_id = $1 and status in ('queued', 'processing') and provider_model = $2
+          order by created_at desc limit 1`,
+        [userId, 'wavespeed-ai/infinitetalk-fast'],
+      );
       return toGeneration(rows[0]);
     },
 
