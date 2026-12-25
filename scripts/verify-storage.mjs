@@ -277,36 +277,64 @@ async function main() {
     });
     check('upload requires authentication', anonUpload.status === 401);
 
-    /* generation job + cross-user isolation */
-    const generation = await api('/api/generations', {
+    /* studio flow: honest refusal while the providers are not connected */
+    const wrongModel = await api('/api/generations', {
       method: 'POST',
       cookie: aliceCookie,
       body: {
-        prompt: 'A slow cinematic push-in on the product with warm studio light',
         modelId: 'veo-3-fast',
-        durationSeconds: 8,
-        imageDataUrl,
-        imageName: 'portrait.png',
+        script: 'A slow cinematic push-in on the product with warm studio light',
+        voice: 'voice',
+        imageFileId: file.id,
+        audioFileId: file.id,
       },
     });
-    check('generation is created', generation.status === 202, JSON.stringify(generation.json));
-    const job = generation.json?.generation;
-    check('generation stores its source image reference', !!job?.imageFileId);
-    check('generation thumbnail is a signed URL', typeof job?.thumbnail === 'string' && job.thumbnail.includes('sig='));
-    check('generation response hides object keys', !JSON.stringify(generation.json).includes('storageKey'));
-    check('generation does not embed the raw image', !JSON.stringify(generation.json).includes('data:image'));
+    check(
+      'the studio refuses any model other than InfiniteTalk Fast',
+      wrongModel.status === 400 && wrongModel.json?.error === 'invalid_model',
+      `${wrongModel.status} ${JSON.stringify(wrongModel.json)}`,
+    );
+
+    const noVoice = await api('/api/generations', {
+      method: 'POST',
+      cookie: aliceCookie,
+      body: {
+        script: 'A slow cinematic push-in on the product with warm studio light',
+        voice: 'voice',
+        imageFileId: file.id,
+      },
+    });
+    check(
+      'the studio refuses a video request with no generated speech',
+      noVoice.status === 400 && noVoice.json?.error === 'missing_audio',
+      `${noVoice.status} ${JSON.stringify(noVoice.json)}`,
+    );
+
+    const fakeAudio = await api('/api/generations', {
+      method: 'POST',
+      cookie: aliceCookie,
+      body: {
+        script: 'A slow cinematic push-in on the product with warm studio light',
+        voice: 'voice',
+        imageFileId: file.id,
+        audioFileId: videoFile.id,
+      },
+    });
+    check(
+      'an uploaded video cannot stand in for generated speech',
+      fakeAudio.status === 400 && fakeAudio.json?.error === 'invalid_audio',
+      `${fakeAudio.status} ${JSON.stringify(fakeAudio.json)}`,
+    );
 
     const aliceList = await api('/api/generations', { cookie: aliceCookie });
-    check('owner sees their job', (aliceList.json?.generations || []).some((entry) => entry.id === job.id));
+    check(
+      'no job is created while the rendering provider is not connected',
+      aliceList.status === 200 && (aliceList.json?.generations || []).length === 0,
+      JSON.stringify(aliceList.json),
+    );
 
     const bobList = await api('/api/generations', { cookie: bobCookie });
     check("other customer's history is empty", (bobList.json?.generations || []).length === 0);
-
-    const bobReadJob = await api(`/api/generations/${job.id}`, { cookie: bobCookie });
-    check("other customer cannot read the job", bobReadJob.status === 404, `status ${bobReadJob.status}`);
-
-    const bobDownloadJob = await api(`/api/generations/${job.id}/download`, { cookie: bobCookie });
-    check("other customer cannot download the job", bobDownloadJob.status === 404);
 
     const bobReadFile = await api(`/api/files/${file.id}`, { cookie: bobCookie });
     check("other customer cannot read the file", bobReadFile.status === 404);
@@ -341,11 +369,22 @@ async function main() {
     const videoAfterDelete = await fetch(`${BASE}${videoFile.url}`);
     check('deleted video is no longer served', videoAfterDelete.status !== 200);
 
-    /* catalog must be untouched by the storage upgrade */
+    /* catalog reports the InfiniteTalk studio and keeps every earlier card's data */
     const catalog = await api('/api/catalog');
+    const generator = catalog.json?.generator || {};
+    check(
+      'main generator offers InfiniteTalk Fast only',
+      generator.modelId === 'wavespeed-ai/infinitetalk-fast' &&
+        generator.modelName === 'InfiniteTalk Fast' &&
+        generator.providerName === 'WaveSpeed AI',
+      JSON.stringify(generator),
+    );
+    check('generator advertises the 10-minute maximum', generator.maxDurationSeconds === 600, String(generator.maxDurationSeconds));
+    check('catalog exposes the speech provider', catalog.json?.tts?.providerName === 'ElevenLabs', catalog.json?.tts?.providerName);
+    check('speech provider reports not connected', catalog.json?.tts?.connected === false, JSON.stringify(catalog.json?.tts?.connected));
     const ids = (catalog.json?.models || []).map((model) => model.id);
     check(
-      'five model cards unchanged',
+      'five earlier model cards unchanged in the catalogue',
       ids.join(',') === 'veo-3-fast,kling-2-1,runway-gen4,luma-ray-2,seedance-1',
       ids.join(','),
     );
