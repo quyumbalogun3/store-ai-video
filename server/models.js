@@ -51,7 +51,72 @@ export function nairaPerSecond(env = process.env) {
   return Math.round(wavespeedUsdPerSecond(env) * ngnPerUsd(env) * 100) / 100;
 }
 
+/*
+ * Legacy cards: no longer selectable in the AI Video Generator (only
+ * InfiniteTalk Fast is offered), but kept in the data model with their
+ * original names, vendors, Naira per-second prices and approved durations so
+ * nothing earlier is lost and Advertising/Drama keep working unchanged.
+ */
+export const LEGACY_MODELS = [
+  {
+    id: 'veo-3-fast',
+    name: 'Veo 3 Fast',
+    vendor: 'Google DeepMind',
+    tagline: 'Cinematic motion with rich detail and camera direction.',
+    badge: 'Cinematic',
+    nairaPerSecond: 420,
+    maxDuration: 8,
+    durations: [8],
+    selectable: false,
+  },
+  {
+    id: 'kling-2-1',
+    name: 'Kling 2.1',
+    vendor: 'Kuaishou',
+    tagline: 'Excellent for portraits, products and subtle movement.',
+    badge: 'Popular',
+    nairaPerSecond: 260,
+    maxDuration: 10,
+    durations: [5, 10],
+    selectable: false,
+  },
+  {
+    id: 'runway-gen4',
+    name: 'Runway Gen-4',
+    vendor: 'Runway',
+    tagline: 'Filmic grade with consistent subjects across shots.',
+    badge: 'Filmic',
+    nairaPerSecond: 330,
+    maxDuration: 10,
+    durations: [5, 10],
+    selectable: false,
+  },
+  {
+    id: 'luma-ray-2',
+    name: 'Luma Ray 2',
+    vendor: 'Luma AI',
+    tagline: 'Fast drafts and smooth, natural camera moves.',
+    badge: 'Fast',
+    nairaPerSecond: 210,
+    maxDuration: 9,
+    durations: [5, 9],
+    selectable: false,
+  },
+  {
+    id: 'seedance-1',
+    name: 'Seedance 1.0',
+    vendor: 'ByteDance',
+    tagline: 'Budget-friendly clips built for social formats.',
+    badge: 'Best value',
+    nairaPerSecond: 150,
+    maxDuration: 10,
+    durations: [5, 10],
+    selectable: false,
+  },
+];
+
 export const MODELS = [
+  ...LEGACY_MODELS,
   {
     id: 'infinitetalk-fast',
     name: 'InfiniteTalk Fast',
@@ -74,18 +139,21 @@ export const MODELS = [
 ];
 
 export function getModel(id) {
-  return MODELS.find((model) => model.id === id) || null;
+  return MODELS.find((model) => model.id === id || model.providerModel === id) || null;
 }
 
-/** InfiniteTalk Fast is the only model: any length up to 600 s is allowed. */
+/** Legacy cards keep their approved lists; InfiniteTalk Fast allows any length up to 600 s. */
 export function durationsFor(model) {
   if (!model) return [];
+  if (Array.isArray(model.durations)) return model.durations.slice();
   return Array.from({ length: MAX_DURATION_SECONDS }, (_, index) => index + 1);
 }
 
 export function supportsDuration(model, seconds) {
   const value = Number(seconds);
-  return !!model && Number.isFinite(value) && value >= 1 && value <= (model.maxDuration || MAX_DURATION_SECONDS);
+  if (!model || !Number.isFinite(value)) return false;
+  if (Array.isArray(model.durations)) return model.durations.includes(value);
+  return value >= 1 && value <= (model.maxDuration || MAX_DURATION_SECONDS);
 }
 
 /** "8 seconds" / "5 or 9 seconds" / "5, 8 or 10 seconds" */
