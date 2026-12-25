@@ -382,11 +382,17 @@ async function main() {
     check('generator advertises the 10-minute maximum', generator.maxDurationSeconds === 600, String(generator.maxDurationSeconds));
     check('catalog exposes the speech provider', catalog.json?.tts?.providerName === 'ElevenLabs', catalog.json?.tts?.providerName);
     check('speech provider reports not connected', catalog.json?.tts?.connected === false, JSON.stringify(catalog.json?.tts?.connected));
-    const ids = (catalog.json?.models || []).map((model) => model.id);
+    const ids = (catalog.json?.models || []).filter((model) => model.id !== 'infinitetalk-fast').map((model) => model.id);
     check(
       'five earlier model cards unchanged in the catalogue',
       ids.join(',') === 'veo-3-fast,kling-2-1,runway-gen4,luma-ray-2,seedance-1',
       ids.join(','),
+    );
+    check(
+      'InfiniteTalk Fast is the only selectable studio model',
+      (catalog.json?.models || []).filter((model) => model.selectable !== false).map((model) => model.id).join(',') ===
+        'infinitetalk-fast',
+      JSON.stringify((catalog.json?.models || []).map((model) => `${model.id}:${model.selectable}`)),
     );
     check('prices unchanged', catalog.json?.models?.find((model) => model.id === 'veo-3-fast')?.nairaPerSecond === 420);
     check('duration rules unchanged', catalog.json?.models?.find((model) => model.id === 'veo-3-fast')?.durations?.join(',') === '8');

@@ -155,7 +155,11 @@ try {
      durations intact (Ads/Drama untouched) — the main studio just no longer offers them. */
   check(
     'the five earlier cards survive with names, prices and durations intact',
-    JSON.stringify((catalog.json?.models || []).map((model) => [model.name, model.nairaPerSecond, model.durations])) ===
+    JSON.stringify(
+      (catalog.json?.models || [])
+        .filter((model) => model.id !== 'infinitetalk-fast')
+        .map((model) => [model.name, model.nairaPerSecond, model.durations]),
+    ) ===
       JSON.stringify([
         ['Veo 3 Fast', 420, [8]],
         ['Kling 2.1', 260, [5, 10]],
@@ -164,6 +168,12 @@ try {
         ['Seedance 1.0', 150, [5, 10]],
       ]),
     JSON.stringify((catalog.json?.models || []).map((model) => `${model.id}:${model.nairaPerSecond}`)),
+  );
+  check(
+    'InfiniteTalk Fast is the only studio-selectable model in the catalogue',
+    (catalog.json?.models || []).filter((model) => model.selectable !== false).map((model) => model.id).join(',') ===
+      'infinitetalk-fast',
+    JSON.stringify((catalog.json?.models || []).map((model) => `${model.id}:${model.selectable}`)),
   );
   check(
     'catalogue never leaks a provider secret',

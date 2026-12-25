@@ -207,15 +207,22 @@ try {
       supportsDuration(MODELS.find((model) => model.id === 'veo-3-fast'), 5) === false,
   );
 
+  const legacyCards = MODELS.filter((model) => model.id !== 'infinitetalk-fast');
   check(
-    JSON.stringify(MODELS.map((model) => model.name)) ===
+    'the five earlier cards keep their names in the catalogue',
+    JSON.stringify(legacyCards.map((model) => model.name)) ===
       JSON.stringify(['Veo 3 Fast', 'Kling 2.1', 'Runway Gen-4', 'Luma Ray 2', 'Seedance 1.0']),
-    JSON.stringify(MODELS.map((model) => model.name)),
+    JSON.stringify(legacyCards.map((model) => model.name)),
   );
   check(
     'the displayed Naira prices are unchanged',
-    JSON.stringify(MODELS.map((model) => model.nairaPerSecond)) === JSON.stringify([420, 260, 330, 210, 150]),
-    JSON.stringify(MODELS.map((model) => model.nairaPerSecond)),
+    JSON.stringify(legacyCards.map((model) => model.nairaPerSecond)) === JSON.stringify([420, 260, 330, 210, 150]),
+    JSON.stringify(legacyCards.map((model) => model.nairaPerSecond)),
+  );
+  check(
+    'InfiniteTalk Fast is the only selectable studio model',
+    MODELS.filter((model) => model.selectable !== false).map((model) => model.id).join(',') === 'infinitetalk-fast',
+    JSON.stringify(MODELS.map((model) => `${model.id}:${model.selectable}`)),
   );
 
   /* ---------------- honesty: nothing leaves the server unconfigured ---------------- */
