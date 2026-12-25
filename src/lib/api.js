@@ -44,6 +44,9 @@ export const api = {
   generations: () => request('/generations'),
   generation: (id) => request(`/generations/${id}`),
   createGeneration: (payload) => request('/generations', { method: 'POST', body: payload }),
+  estimateGeneration: (script) =>
+    request('/generations/estimate', { method: 'POST', body: { script } }),
+  generateVoice: (payload) => request('/generations/voice', { method: 'POST', body: payload }),
   wallet: () => request('/wallet'),
   topUp: (amountKobo) => request('/wallet/topup', { method: 'POST', body: { amountKobo } }),
   uploadFile: (payload) => request('/files', { method: 'POST', body: payload }),
