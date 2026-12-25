@@ -735,9 +735,9 @@ async function avatarApiChecks() {
 
 async function main() {
   await adapterChecks();
+  await avatarAdapterChecks();
   /* Restore the real fetch before the HTTP checks talk to the local server. */
   globalThis.fetch = realFetch;
-  await avatarAdapterChecks();
   await avatarApiChecks();
   await migrationChecks();
   await apiChecks();
