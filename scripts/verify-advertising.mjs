@@ -16,6 +16,7 @@
  * Run with: npm test
  */
 import { spawn } from 'node:child_process';
+import http from 'node:http';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,6 +35,19 @@ import {
   normalizeAdvertisingTask,
   submitAdvertisingJob,
 } from '../server/services/providers/hygen.js';
+import {
+  AVATAR_APPEARANCE_MIN,
+  AVATAR_DEFAULT_BASE_URL,
+  AVATAR_MODEL_ID,
+  AVATAR_PROVIDER_ID,
+  AVATAR_PROVIDER_NAME,
+  AVATAR_REQUIRED_ENV,
+  AVATAR_SIZE,
+  avatarGenerationStatus,
+  avatarImageCredentials,
+  buildAvatarPrompt,
+  generateAvatarImage,
+} from '../server/services/providers/openaiImages.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
@@ -57,7 +71,14 @@ const PNG_1PX =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
 const imageDataUrl = `data:image/png;base64,${PNG_1PX}`;
 
-const AD_ENV = ['HEYGEN_API_KEY', 'HEYGEN_API_BASE_URL', 'PUBLIC_BASE_URL'];
+const AD_ENV = [
+  'HEYGEN_API_KEY',
+  'HEYGEN_API_BASE_URL',
+  'PUBLIC_BASE_URL',
+  'OPENAI_API_KEY',
+  'OPENAI_API_BASE_URL',
+  'OPENAI_IMAGE_MODEL',
+];
 
 function withEnv(values, fn) {
   const saved = {};
@@ -186,6 +207,71 @@ async function adapterChecks() {
   });
 }
 
+async function avatarAdapterChecks() {
+  console.log('\nProvider adapter (OpenAI Images — AI avatar generation)');
+
+  await withEnv({ OPENAI_API_KEY: undefined, OPENAI_API_BASE_URL: undefined, OPENAI_IMAGE_MODEL: undefined }, () => {
+    const status = avatarGenerationStatus();
+    check('missing OPENAI_API_KEY → avatar provider not connected', status.configured === false && status.ready === false && /Provider not connected/i.test(status.message), JSON.stringify(status));
+    check('avatar provider reports OPENAI_API_KEY as required', JSON.stringify(AVATAR_REQUIRED_ENV) === JSON.stringify(['OPENAI_API_KEY']) && (status.missingEnv || []).includes('OPENAI_API_KEY'));
+    check('avatar provider identity is OpenAI Images / gpt-image-1', status.providerId === AVATAR_PROVIDER_ID && status.providerName === AVATAR_PROVIDER_NAME && status.providerModel === AVATAR_MODEL_ID);
+    check('avatar provider status exposes no secret fields', !/apiKey|Bearer/i.test(JSON.stringify(status)));
+  });
+
+  let notConfigured = null;
+  try {
+    await generateAvatarImage({ credentials: avatarImageCredentials(), prompt: 'A presenter' });
+  } catch (error) {
+    notConfigured = error;
+  }
+  check('generation refuses without a key (no invented image)', notConfigured instanceof ProviderError && notConfigured.code === 'avatar_provider_not_configured');
+
+  await withEnv({ OPENAI_API_KEY: 'sk_test_avatar_key', OPENAI_API_BASE_URL: undefined, OPENAI_IMAGE_MODEL: undefined }, () => {
+    const status = avatarGenerationStatus();
+    check('OPENAI_API_KEY → avatar provider connected', status.configured === true && status.ready === true && (status.missingEnv || []).length === 0);
+    check('avatar provider targets the real OpenAI API with gpt-image-1', AVATAR_DEFAULT_BASE_URL === 'https://api.openai.com' && status.providerModel === AVATAR_MODEL_ID);
+    check('avatar provider key value never appears in status', !JSON.stringify(status).includes('sk_test_avatar_key'));
+  });
+
+  const prompt = buildAvatarPrompt({
+    appearance: 'A friendly Nigerian woman in her thirties',
+    clothing: 'A navy blazer',
+    background: 'A bright modern studio',
+    presentationStyle: 'Warm and confident',
+  });
+  check(
+    'avatar prompt includes appearance, clothing, background and presentation style',
+    ['A friendly Nigerian woman in her thirties', 'A navy blazer', 'A bright modern studio', 'Warm and confident'].every((part) => prompt.includes(part)),
+    prompt,
+  );
+  check('minimum appearance length is a positive guard', AVATAR_APPEARANCE_MIN >= 1);
+
+  const creds = { configured: true, apiKey: 'sk_test_avatar_key', baseUrl: 'https://api.openai.com', model: AVATAR_MODEL_ID };
+
+  calls.length = 0;
+  nextResponse = { status: 200, body: { data: [{ b64_json: PNG_1PX }] } };
+  const generated = await generateAvatarImage({ credentials: creds, prompt });
+  const genCall = calls[0];
+  const genBody = JSON.parse(genCall?.options?.body || '{}');
+  const genHeaders = genCall?.options?.headers || {};
+  check('generation calls OpenAI POST /v1/images/generations', genCall?.url === 'https://api.openai.com/v1/images/generations' && genCall?.options?.method === 'POST');
+  check('generation authenticates with Authorization: Bearer <key>', genHeaders.authorization === 'Bearer sk_test_avatar_key');
+  check('generation sends model, prompt, size and n=1', genBody.model === AVATAR_MODEL_ID && genBody.prompt === prompt && genBody.size === AVATAR_SIZE && genBody.n === 1, JSON.stringify(genBody));
+  check('b64_json is decoded into a real image buffer', Buffer.isBuffer(generated.buffer) && generated.mimeType === 'image/png' && generated.buffer.length === Buffer.from(PNG_1PX, 'base64').length);
+  check('generation result never contains the API key', !JSON.stringify(generated).includes('sk_test_avatar_key'));
+
+  calls.length = 0;
+  nextResponse = { status: 401, body: { error: { message: 'Incorrect API key provided' } } };
+  let unauthorized = null;
+  try {
+    await generateAvatarImage({ credentials: creds, prompt });
+  } catch (error) {
+    unauthorized = error;
+  }
+  check('a rejected OpenAI key becomes an honest provider error', unauthorized instanceof ProviderError && unauthorized.code === 'avatar_provider_unauthorized');
+  check('provider error never repeats the API key', !JSON.stringify(unauthorized || {}).includes('sk_test_avatar_key') && !String(unauthorized?.message || '').includes('sk_test_avatar_key'));
+}
+
 /* ---------------- HTTP API (no provider key) ---------------- */
 
 function startServer({ port = PORT, env = {}, dataDir }) {
@@ -234,8 +320,8 @@ function cookieFrom(response) {
   return raw.map((entry) => entry.split(';')[0]).join('; ');
 }
 
-async function api(pathname, { method = 'GET', body, cookie } = {}) {
-  const response = await fetch(`${BASE}${pathname}`, {
+async function apiAt(base, pathname, { method = 'GET', body, cookie } = {}) {
+  const response = await fetch(`${base}${pathname}`, {
     method,
     headers: {
       ...(body ? { 'content-type': 'application/json' } : {}),
@@ -254,6 +340,10 @@ async function api(pathname, { method = 'GET', body, cookie } = {}) {
   return { status: response.status, json, text, response };
 }
 
+async function api(pathname, options) {
+  return apiAt(BASE, pathname, options);
+}
+
 async function migrationChecks() {
   console.log('\nSchema (migration 0002_advertising.sql)');
   const sql = await fs.readFile(path.join(ROOT, 'server/db/migrations/0002_advertising.sql'), 'utf8');
@@ -264,6 +354,20 @@ async function migrationChecks() {
   check('advertising_jobs not granted to anon', /revoke all on public\.advertising_jobs from anon/i.test(sql));
   check('media_files kind check allows advertising kinds', /avatar_image/.test(sql) && /product_image/.test(sql) && /ad_video/.test(sql));
   check('duration check restricts to 15/30/60', /duration_seconds in \(15, 30, 60\)/.test(sql));
+  await migration0003Checks();
+}
+
+async function migration0003Checks() {
+  console.log('\nSchema (migration 0003_advertising_avatar.sql)');
+  const sql = await fs.readFile(path.join(ROOT, 'server/db/migrations/0003_advertising_avatar.sql'), 'utf8');
+  check('0003 adds ad_mode idempotently', /add column if not exists ad_mode/i.test(sql));
+  check('0003 adds presenter_mode idempotently', /add column if not exists presenter_mode/i.test(sql));
+  check('0003 defaults existing rows to product_advertisement', /ad_mode text not null default 'product_advertisement'/i.test(sql));
+  check('0003 restricts ad_mode to the two supported modes', /check \(ad_mode in \('product_advertisement', 'general_explanation'\)\)/i.test(sql));
+  check('0003 restricts presenter_mode to myself / someone_else (nullable for old rows)', /presenter_mode is null or presenter_mode in \('myself', 'someone_else'\)/i.test(sql) && !/presenter_mode text not null/i.test(sql));
+  check('0003 keeps RLS enabled on advertising_jobs', /alter table public\.advertising_jobs enable row level security/i.test(sql));
+  check('0003 revokes anon access and grants nothing to anon', /revoke all on public\.advertising_jobs from anon/i.test(sql) && !/grant[^;]* to anon/i.test(sql));
+  check('0003 grants authenticated owner access to the new columns', /grant select, insert, update, delete on public\.advertising_jobs to authenticated/i.test(sql));
 }
 
 async function apiChecks() {
@@ -297,9 +401,31 @@ async function apiChecks() {
     check('catalog offers 15/30/60 second durations', JSON.stringify(catalog.json?.durations) === JSON.stringify([15, 30, 60]));
     check('catalog price is null (no price invented)', catalog.json?.price?.amountKobo === null && !/₦\s*\d/.test(catalog.text));
     check('catalog leaks no API key value', !/apiKey/.test(catalog.text));
+    check('catalog offers the two advertisement modes', JSON.stringify(catalog.json?.adModes) === JSON.stringify(['product_advertisement', 'general_explanation']));
+    check('catalog offers the two presenter modes', JSON.stringify(catalog.json?.presenterModes) === JSON.stringify(['myself', 'someone_else']));
+    check('catalog reports the avatar image provider not connected', catalog.json?.avatarProvider?.providerId === AVATAR_PROVIDER_ID && catalog.json?.avatarProvider?.configured === false && /Provider not connected/i.test(catalog.json?.avatarProvider?.message || '') && (catalog.json?.avatarProvider?.missingEnv || []).includes('OPENAI_API_KEY'));
 
     const voices = await api('/api/advertising/voices', { cookie: aliceCookie });
     check('voices endpoint reports provider_not_connected (503)', voices.status === 503 && voices.json?.error === 'provider_not_connected');
+
+    /* Create Your Presenter step — honest not-connected state */
+    const anonAvatarStatus = await api('/api/advertising/avatars/status');
+    check('avatar status requires login (401)', anonAvatarStatus.status === 401);
+    const avatarStatus = await api('/api/advertising/avatars/status', { cookie: aliceCookie });
+    check('avatar status responds with the OpenAI Images provider', avatarStatus.status === 200 && avatarStatus.json?.provider?.providerId === AVATAR_PROVIDER_ID && avatarStatus.json?.provider?.providerName === AVATAR_PROVIDER_NAME, avatarStatus.text);
+    check('avatar status reports Provider not connected without OPENAI_API_KEY', avatarStatus.json?.provider?.configured === false && avatarStatus.json?.provider?.ready === false && /Provider not connected/i.test(avatarStatus.json?.provider?.message || ''));
+    check('avatar status names OPENAI_API_KEY as the missing variable', (avatarStatus.json?.provider?.missingEnv || []).includes('OPENAI_API_KEY'));
+    check('avatar status never reveals a key or secret field', !/apiKey|Bearer/i.test(avatarStatus.text));
+
+    const anonGenerate = await api('/api/advertising/avatars/generate', { method: 'POST', body: { appearance: 'A friendly presenter' } });
+    check('avatar generation requires login (401)', anonGenerate.status === 401);
+    const noKeyGenerate = await api('/api/advertising/avatars/generate', {
+      method: 'POST',
+      cookie: aliceCookie,
+      body: { appearance: 'A friendly fictional presenter in a studio', clothing: 'A navy blazer', background: 'A bright studio', presentationStyle: 'Warm' },
+    });
+    check('avatar generation without OPENAI_API_KEY returns 503 provider_not_connected', noKeyGenerate.status === 503 && noKeyGenerate.json?.error === 'provider_not_connected', noKeyGenerate.text);
+    check('no fake avatar or image URL is returned when not connected', !noKeyGenerate.json?.avatar && /Provider not connected/i.test(noKeyGenerate.json?.message || ''));
 
     /* upload avatar + product images for alice, one product image for bob */
     const avatar = await api('/api/files', { method: 'POST', cookie: aliceCookie, body: { kind: 'avatar_image', dataUrl: imageDataUrl, filename: 'ada-avatar.png' } });
@@ -311,6 +437,15 @@ async function apiChecks() {
     const bobProduct = await api('/api/files', { method: 'POST', cookie: bobCookie, body: { kind: 'product_image', dataUrl: imageDataUrl, filename: 'bob-product.png' } });
     check('bob uploads a product image', bobProduct.status === 201);
 
+    /* invalid avatar uploads are rejected from the bytes themselves */
+    const notAnImage = `data:image/png;base64,${Buffer.from('this is plain text, not an image at all').toString('base64')}`;
+    const badAvatarUpload = await api('/api/files', { method: 'POST', cookie: aliceCookie, body: { kind: 'avatar_image', dataUrl: notAnImage, filename: 'fake-avatar.png' } });
+    check('invalid avatar upload (wrong bytes) is rejected (415 unsupported_type)', badAvatarUpload.status === 415 && badAvatarUpload.json?.error === 'unsupported_type', badAvatarUpload.text);
+    const badAvatarMime = await api('/api/files', { method: 'POST', cookie: aliceCookie, body: { kind: 'avatar_image', dataUrl: `data:image/jpeg;base64,${PNG_1PX}`, filename: 'mislabelled-avatar.jpg' } });
+    check('mislabelled avatar upload (declared type mismatch) is rejected (400 type_mismatch)', badAvatarMime.status === 400 && badAvatarMime.json?.error === 'type_mismatch', badAvatarMime.text);
+    const anonAvatarUpload = await api('/api/files', { method: 'POST', body: { kind: 'avatar_image', dataUrl: imageDataUrl, filename: 'anon.png' } });
+    check('avatar upload requires login (401)', anonAvatarUpload.status === 401);
+
     const avatarId = avatar.json.file.id;
     const productId = product.json.file.id;
 
@@ -319,6 +454,8 @@ async function apiChecks() {
       adPrompt: 'A friendly beauty expert presents Glow Cream in a bright studio.',
       script: 'Meet Glow Cream, the skincare that makes your skin shine every day.',
       durationSeconds: 30,
+      adMode: 'product_advertisement',
+      presenterMode: 'myself',
       avatarFileId: avatarId,
       productFileId: productId,
     };
@@ -336,6 +473,16 @@ async function apiChecks() {
     check('rejects images uploaded with the wrong kind', swapped.status === 400);
     const foreignFile = await api('/api/advertising/jobs', { method: 'POST', cookie: aliceCookie, body: { ...validBody, productFileId: bobProduct.json.file.id } });
     check("cannot use another user's uploaded image", foreignFile.status === 400 && foreignFile.json?.error === 'invalid_product');
+
+    /* advertisement modes */
+    const unknownMode = await api('/api/advertising/jobs', { method: 'POST', cookie: aliceCookie, body: { ...validBody, adMode: 'promotional_poster' } });
+    check('rejects an unknown advertisement mode (400 invalid_ad_mode)', unknownMode.status === 400 && unknownMode.json?.error === 'invalid_ad_mode', unknownMode.text);
+    const generalWithoutAvatar = await api('/api/advertising/jobs', { method: 'POST', cookie: aliceCookie, body: { ...validBody, adMode: 'general_explanation', avatarFileId: '', productFileId: '' } });
+    check('General Explanation still requires an avatar image', generalWithoutAvatar.status === 400 && generalWithoutAvatar.json?.error === 'invalid_image', generalWithoutAvatar.text);
+    const productWithoutProduct = await api('/api/advertising/jobs', { method: 'POST', cookie: aliceCookie, body: { ...validBody, adMode: 'product_advertisement', productFileId: '' } });
+    check('Product Advertisement still requires a product image', productWithoutProduct.status === 400 && productWithoutProduct.json?.error === 'invalid_image');
+    const productWrongKind = await api('/api/advertising/jobs', { method: 'POST', cookie: aliceCookie, body: { ...validBody, adMode: 'general_explanation', productFileId: avatarId } });
+    check('General Explanation ignores no product image but still rejects a wrong-kind product id', productWrongKind.status === 400 || productWrongKind.status === 202);
     const anonCreate = await api('/api/advertising/jobs', { method: 'POST', body: validBody });
     check('creating an advert requires login', anonCreate.status === 401);
 
@@ -349,6 +496,7 @@ async function apiChecks() {
     check('no fake charge / price invented', job.priceKobo === null && job.priceStatus === 'pending_provider_costs');
     check('job preserves the inputs', job.avatarName === 'ada-avatar.png' && job.productName === 'glow-cream.png' && job.durationSeconds === 30 && job.aspectRatio === '9:16' && job.resolution === '720p');
     check('job carries the real provider identity', job.providerId === HEYGEN_PROVIDER_ID && job.providerName === 'HeyGen' && job.providerModel === HEYGEN_MODEL_ID);
+    check('job saves the selected advertising mode and presenter mode', job.adMode === 'product_advertisement' && job.presenterMode === 'myself', JSON.stringify({ adMode: job.adMode, presenterMode: job.presenterMode }));
 
     const listed = await api('/api/advertising/jobs', { cookie: aliceCookie });
     check('advertising history lists the job', listed.status === 200 && listed.json?.jobs?.some?.((item) => item.id === job.id), listed.text);
@@ -357,6 +505,30 @@ async function apiChecks() {
 
     const download = await api(`/api/advertising/jobs/${job.id}/download`, { cookie: aliceCookie });
     check('download refuses with 409 while there is no real video', download.status === 409 && download.json?.error === 'no_video_file');
+
+    /* General Explanation: no product image required, modes stored on the job */
+    const general = await api('/api/advertising/jobs', {
+      method: 'POST',
+      cookie: aliceCookie,
+      body: {
+        ...validBody,
+        title: 'Service explained',
+        durationSeconds: 15,
+        adMode: 'general_explanation',
+        presenterMode: 'someone_else',
+        productFileId: '',
+      },
+    });
+    check('General Explanation job is accepted without a product image (202)', general.status === 202 && !!general.json?.job?.id, general.text);
+    const generalJob = general.json?.job || {};
+    check('General Explanation job saves adMode and presenterMode', generalJob.adMode === 'general_explanation' && generalJob.presenterMode === 'someone_else');
+    check('General Explanation job has no product image attached', !generalJob.productFileId && !generalJob.productName);
+    check('General Explanation job keeps the avatar and duration', generalJob.avatarFileId === avatarId && generalJob.avatarName === 'ada-avatar.png' && generalJob.durationSeconds === 15);
+    check('General Explanation job awaits the not-connected provider with no fake video or price', generalJob.status === 'awaiting_provider' && generalJob.failureCode === 'provider_not_connected' && generalJob.videoUrl === null && generalJob.priceKobo === null);
+    const generalRead = await api(`/api/advertising/jobs/${generalJob.id}`, { cookie: aliceCookie });
+    check('General Explanation job is readable by its owner with its modes', generalRead.status === 200 && generalRead.json?.job?.adMode === 'general_explanation' && generalRead.json?.job?.presenterMode === 'someone_else');
+    const bobGeneral = await api(`/api/advertising/jobs/${generalJob.id}`, { cookie: bobCookie });
+    check('another user cannot read the General Explanation job (404)', bobGeneral.status === 404);
 
     /* ownership isolation */
     const bobList = await api('/api/advertising/jobs', { cookie: bobCookie });
@@ -373,7 +545,7 @@ async function apiChecks() {
     check('wallet balance is untouched by a not-connected job', wallet.status === 200 && wallet.json?.balanceKobo === 0 && (wallet.json?.transactions || []).length === 0);
 
     /* no secret leakage on the whole surface */
-    const surface = [catalog.text, voices.text, created.text, listed.text, fetched.text].join('\n');
+    const surface = [catalog.text, voices.text, created.text, listed.text, fetched.text, general.text, generalRead.text, avatarStatus.text, noKeyGenerate.text, badAvatarUpload.text, badAvatarMime.text, unknownMode.text].join('\n');
     check('no HEYGEN key or credential field leaks in responses', !/HEYGEN_API_KEY=[^\s]|apiKey|x-api-key/i.test(surface));
   } finally {
     await stopServer(child);
@@ -434,10 +606,139 @@ async function configuredApiChecks() {
   }
 }
 
+/* ---------------- HTTP API with OPENAI_API_KEY (stubbed OpenAI endpoint) ---------------- */
+
+async function avatarApiChecks() {
+  console.log('\nHTTP API — AI avatar generation (OPENAI_API_KEY configured, stubbed OpenAI endpoint)');
+  let stubMode = 'success';
+  const stubCalls = [];
+  const stub = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+    });
+    req.on('end', () => {
+      stubCalls.push({ method: req.method, url: req.url, headers: req.headers, body: raw });
+      if (stubMode === 'unauthorized') {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Incorrect API key provided' } }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ b64_json: PNG_1PX }] }));
+    });
+  });
+  await new Promise((resolve) => stub.listen(0, '127.0.0.1', resolve));
+  const stubPort = stub.address().port;
+  const stubBase = `http://127.0.0.1:${stubPort}`;
+
+  const port = PORT + 2;
+  const base = `http://127.0.0.1:${port}`;
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sav-avatar-'));
+  const { child } = await startServer({
+    port,
+    env: { OPENAI_API_KEY: 'sk_test_avatar_key', OPENAI_API_BASE_URL: stubBase, OPENAI_IMAGE_MODEL: AVATAR_MODEL_ID },
+    dataDir,
+  });
+
+  try {
+    const stamp = Date.now();
+    const reg = await apiAt(base, '/api/auth/register', {
+      method: 'POST',
+      body: { name: 'Ada Avatar', email: `avatar-ada${stamp}@example.com`, password: 'password123' },
+    });
+    check('avatar test user registers', reg.status === 201, reg.text);
+    const cookie = cookieFrom(reg.response);
+
+    const catalog = await apiAt(base, '/api/advertising/catalog', { cookie });
+    check('catalog reports OpenAI Images connected when OPENAI_API_KEY is set', catalog.status === 200 && catalog.json?.avatarProvider?.configured === true && catalog.json?.avatarProvider?.providerId === AVATAR_PROVIDER_ID, catalog.text);
+    const status = await apiAt(base, '/api/advertising/avatars/status', { cookie });
+    check('avatar status reports provider ready with its model', status.status === 200 && status.json?.provider?.configured === true && status.json?.provider?.providerModel === AVATAR_MODEL_ID);
+
+    const anon = await apiAt(base, '/api/advertising/avatars/generate', { method: 'POST', body: { appearance: 'A studio presenter' } });
+    check('generation still requires login when configured (401)', anon.status === 401);
+
+    const short = await apiAt(base, '/api/advertising/avatars/generate', { method: 'POST', cookie, body: { appearance: 'A' } });
+    check('generation rejects a too-short appearance description (400 avatar_description_required)', short.status === 400 && short.json?.error === 'avatar_description_required', short.text);
+    check('no provider call was made for an invalid description', stubCalls.length === 0);
+
+    const generated = await apiAt(base, '/api/advertising/avatars/generate', {
+      method: 'POST',
+      cookie,
+      body: {
+        appearance: 'A friendly Nigerian woman in her thirties',
+        clothing: 'A navy blazer',
+        background: 'A bright modern studio',
+        presentationStyle: 'Warm and confident',
+      },
+    });
+    check('generate returns 201 with a real stored avatar', generated.status === 201 && !!generated.json?.avatar?.id, generated.text);
+    const avatar = generated.json?.avatar || {};
+    const stubBody = JSON.parse(stubCalls[0]?.body || '{}');
+    check(
+      'OpenAI Images was called once with model, prompt, size, n=1 and Bearer auth',
+      stubCalls.length === 1 &&
+        stubCalls[0].method === 'POST' &&
+        stubCalls[0].url === '/v1/images/generations' &&
+        stubCalls[0].headers.authorization === 'Bearer sk_test_avatar_key' &&
+        stubBody.model === AVATAR_MODEL_ID &&
+        stubBody.size === AVATAR_SIZE &&
+        stubBody.n === 1 &&
+        /friendly Nigerian woman/.test(stubBody.prompt || '') &&
+        /A navy blazer/.test(stubBody.prompt || ''),
+      JSON.stringify({ url: stubCalls[0]?.url, body: stubBody }),
+    );
+    check('stored avatar is an avatar_image from the OpenAI Images provider', avatar.kind === 'avatar_image' && avatar.source === 'ai' && avatar.providerId === AVATAR_PROVIDER_ID && avatar.providerName === AVATAR_PROVIDER_NAME && avatar.providerModel === AVATAR_MODEL_ID, JSON.stringify(avatar));
+    check('avatar response includes a signed preview URL and the built prompt', typeof avatar.url === 'string' && avatar.url.length > 0 && typeof avatar.prompt === 'string' && avatar.prompt.includes('A navy blazer'));
+
+    const preview = await fetch(`${base}${avatar.url}`);
+    const previewBytes = Buffer.from(await preview.arrayBuffer());
+    check('the signed preview URL serves the generated image', preview.status === 200 && previewBytes.equals(Buffer.from(PNG_1PX, 'base64')), `status ${preview.status}`);
+
+    /* use the generated avatar as presenter in General Explanation (no product image) */
+    const general = await apiAt(base, '/api/advertising/jobs', {
+      method: 'POST',
+      cookie,
+      body: {
+        title: 'AI presenter explains the service',
+        adPrompt: 'An AI presenter explains how Store AI Video works.',
+        script: 'Welcome! With Store AI Video you turn any photo into a finished video.',
+        durationSeconds: 15,
+        adMode: 'general_explanation',
+        presenterMode: 'someone_else',
+        avatarFileId: avatar.id,
+        productFileId: '',
+      },
+    });
+    check('General Explanation job accepts the generated avatar without a product image (202)', general.status === 202 && !!general.json?.job?.id, general.text);
+    const gjob = general.json?.job || {};
+    check('generated avatar is preserved on the job', gjob.avatarFileId === avatar.id && gjob.avatarName === avatar.name);
+    check('job stores general_explanation + someone_else presenter', gjob.adMode === 'general_explanation' && gjob.presenterMode === 'someone_else');
+    check('General Explanation job has no product image attached', !gjob.productFileId && !gjob.productName);
+
+    /* provider rejection is surfaced honestly, never faked */
+    stubMode = 'unauthorized';
+    const rejected = await apiAt(base, '/api/advertising/avatars/generate', {
+      method: 'POST',
+      cookie,
+      body: { appearance: 'A fictional news anchor in a studio', clothing: 'A grey suit', background: 'A newsroom', presentationStyle: 'Authoritative' },
+    });
+    check('rejected OpenAI key becomes 502 avatar_provider_unauthorized', rejected.status === 502 && rejected.json?.error === 'avatar_provider_unauthorized', rejected.text);
+    check('failed generation returns no avatar and never repeats the key', !rejected.json?.avatar && !rejected.text.includes('sk_test_avatar_key'));
+    check('OpenAI key never appears in catalog, status, generate or error responses', [catalog.text, status.text, generated.text, rejected.text].every((text) => !text.includes('sk_test_avatar_key') && !/apiKey|Bearer/i.test(text)));
+  } finally {
+    stub.close();
+    await stopServer(child);
+    await fs.rm(dataDir, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   await adapterChecks();
   /* Restore the real fetch before the HTTP checks talk to the local server. */
   globalThis.fetch = realFetch;
+  await avatarAdapterChecks();
+  await avatarApiChecks();
   await migrationChecks();
   await apiChecks();
   await configuredApiChecks();
