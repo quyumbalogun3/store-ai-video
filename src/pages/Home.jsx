@@ -19,9 +19,9 @@ import { formatNaira } from '../lib/format.js';
 import usePageTitle from '../lib/usePageTitle.js';
 
 const STATS = [
-  { value: '5', label: 'AI video models' },
-  { value: '4–12s', label: 'Clip lengths' },
-  { value: '3', label: 'Aspect ratios' },
+  { value: '600s', label: 'Max video length' },
+  { value: '10 min', label: 'Talking videos' },
+  { value: 'Auto', label: 'Voice from script' },
   { value: '₦', label: 'Naira pricing' },
 ];
 
@@ -34,7 +34,7 @@ const STEPS = [
   {
     icon: SparklesIcon,
     title: 'Direct the motion',
-    body: 'Describe the camera move, lighting and action. Pick a model, clip length and aspect ratio.',
+    body: 'Write or paste the script. Pick a voice, language and style, then generate the narration automatically.',
   },
   {
     icon: FilmIcon,
@@ -45,23 +45,23 @@ const STEPS = [
 
 const LIVE = [
   'Accounts with secure sessions',
-  'Studio: upload, prompt, model, duration',
+  'Studio: upload image, script, voice, 10-minute limit',
   'Job history saved per account',
   'Naira wallet with transaction ledger',
-  'Model catalogue and cost estimates',
+  'Automatic voice synthesis workflow and cost estimates',
 ];
 
 const PENDING = [
-  'AI video rendering provider',
+  'InfiniteTalk Fast rendering (WaveSpeed AI)',
+  'Automatic voice synthesis (ElevenLabs)',
   'Naira funding via Paystack / Flutterwave',
   'Email verification and password reset',
-  'Managed database for production data',
 ];
 
 export default function Home() {
   usePageTitle('AI image to video in Naira');
   const { catalog } = useAuth();
-  const models = catalog?.models ?? [];
+  const generator = catalog?.generator ?? {};
   const paymentsConnected = Boolean(catalog?.integrations?.payments?.connected);
 
   return (
@@ -78,8 +78,9 @@ export default function Home() {
             Turn one photo into a <span className="gradient-text">cinematic video</span>.
           </h1>
           <p className="hero-sub">
-            Upload an image, describe the motion you want, and direct frontier AI video models from
-            one clean studio. Built for Nigerian creators, brands and storytellers.
+            Upload a photo, write the script your presenter should say, and let the studio generate
+            the voice and talking video automatically — up to ten minutes long. Built for Nigerian
+            creators, brands and storytellers.
           </p>
           <div className="hero-actions">
             <a href="#studio" className="btn btn-primary btn-lg">
@@ -105,7 +106,7 @@ export default function Home() {
           <div className="section-head section-head-tight">
             <span className="eyebrow">The studio</span>
             <h2>Your image, in motion</h2>
-            <p>Four decisions stand between a still photo and your next clip.</p>
+            <p>Upload an image, write the script, choose a voice, and generate the talking video.</p>
           </div>
           <Generator variant="hero" />
           <div className="studio-strip">
@@ -167,38 +168,38 @@ export default function Home() {
       <section className="section" id="models">
         <div className="container">
           <div className="section-head">
-            <span className="eyebrow">Models</span>
-            <h2>One studio, five frontier models</h2>
+            <span className="eyebrow">Model</span>
+            <h2>One studio, one talking-video model</h2>
             <p>
-              Choose the model that fits the shot — cinematic, product, portrait or fast social
-              drafts. Rates are shown per second in Naira.
+              The AI Video Generator uses InfiniteTalk Fast from WaveSpeed AI. Upload a photo, let
+              the studio generate the voice from your script, then render a lip-synced talking video
+              of up to ten minutes.
             </p>
           </div>
           <div className="card-grid card-grid-3">
-            {models.map((model) => (
-              <article className="model-tile" key={model.id}>
-                <div className="model-tile-head">
-                  <div>
-                    <h3>{model.name}</h3>
-                    <span className="model-vendor">{model.vendor}</span>
-                  </div>
-                  {model.badge && <span className="badge badge-soft">{model.badge}</span>}
+            <article className="model-tile">
+              <div className="model-tile-head">
+                <div>
+                  <h3>{generator.modelName || 'InfiniteTalk Fast'}</h3>
+                  <span className="model-vendor">{generator.providerName || 'WaveSpeed AI'}</span>
                 </div>
-                <p>{model.tagline}</p>
-                <div className="model-tile-foot">
-                  <span className="model-rate">
-                    {formatNaira(model.nairaPerSecond * 100, { decimals: 0 })}
-                    <em>/sec</em>
-                  </span>
-                  <span className="model-limit">up to {model.maxDuration}s</span>
-                </div>
-              </article>
-            ))}
-            {models.length === 0 && <p className="muted">Loading the model catalogue…</p>}
+                <span className="badge badge-soft">Only studio model</span>
+              </div>
+              <p>
+                Turns your image plus generated narration into a talking video with synchronised lip
+                movement, up to {generator.maxDurationSeconds || 600} seconds per generation.
+              </p>
+              <div className="model-tile-foot">
+                <span className="model-rate">Per second billing</span>
+                <span className="model-limit">up to {generator.maxDurationSeconds || 600}s</span>
+              </div>
+            </article>
           </div>
           <p className="section-note">
             <ClockIcon width={15} height={15} />
-            Provider access is not connected yet, so these models are not rendering in this build.
+            The studio is not rendering yet until WaveSpeed AI and ElevenLabs credentials are added
+            in Settings. The earlier five model cards stay stored with unchanged names, prices and
+            durations, but are no longer offered in the AI Video Generator.
           </p>
         </div>
       </section>
@@ -223,13 +224,13 @@ export default function Home() {
               <p className="price-sub">Top up only when you need to render.</p>
               <ul className="check-list">
                 <li>
-                  <CheckIcon width={14} height={14} /> All five video models
+                  <CheckIcon width={14} height={14} /> InfiniteTalk Fast talking videos
                 </li>
                 <li>
-                  <CheckIcon width={14} height={14} /> 4–12 second clips
+                  <CheckIcon width={14} height={14} /> Up to 10 minutes per video
                 </li>
                 <li>
-                  <CheckIcon width={14} height={14} /> 16:9, 9:16 and 1:1
+                  <CheckIcon width={14} height={14} /> Automatic voice from your script
                 </li>
                 <li>
                   <CheckIcon width={14} height={14} /> Full job history
@@ -238,7 +239,7 @@ export default function Home() {
               <Link to="/studio" className="btn btn-secondary btn-block">
                 Open the studio
               </Link>
-              <p className="price-foot">Rendering from {formatNaira(15000, { decimals: 0 })}/sec</p>
+              <p className="price-foot">Voice and video priced per second in Naira</p>
             </article>
 
             <article className="price-card is-featured">
