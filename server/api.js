@@ -1944,7 +1944,7 @@ async function publicPresenterJob(job) {
     failureCode: job.failureCode ?? null,
     message: job.message ?? null,
     characterUrl,
-    videoUrl: storedVideoUrl || (job.videoUrl && !job.isMock ? job.videoUrl : null) || null,
+    videoUrl: storedVideoUrl || null,
     audioUrl: audioUrl ?? null,
     createdAt: job.createdAt,
     completedAt: job.completedAt ?? null,
@@ -1981,6 +1981,20 @@ api.get('/full-body-presenter/jobs/:id', requireAuth, async (req, res, next) => 
   try {
     const job = await fullBodyPresenterService().getJob(req.params.id, req.user.id);
     res.json({ job: await publicPresenterJob(job) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+api.post('/full-body-presenter/jobs/:id/sync', requireAuth, async (req, res, next) => {
+  try {
+    const service = fullBodyPresenterService();
+    const result = await service.syncJob({ jobId: req.params.id, userId: req.user.id });
+    res.json({
+      job: await publicPresenterJob(result.job),
+      unchanged: Boolean(result.unchanged),
+      provider: result.provider || service.providerStatus(),
+    });
   } catch (error) {
     next(error);
   }
@@ -2047,6 +2061,14 @@ api.use((error, req, res, next) => {
   }
   if (error instanceof HeyGenAvatarNotConnectedError) {
     return res.status(503).json({ error: error.code, message: error.message, missingEnv: error.missingEnv || [] });
+  }
+  if (error instanceof ProviderError) {
+    const status = Number.isInteger(error.status) && error.status >= 400 && error.status < 600 ? error.status : 502;
+    return res.status(status).json({
+      error: error.code || 'provider_error',
+      message: error.message,
+      retryable: Boolean(error.retryable),
+    });
   }
   return next(error);
 });
