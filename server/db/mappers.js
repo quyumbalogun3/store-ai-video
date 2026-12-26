@@ -265,3 +265,105 @@ export function transactionColumns(obj) {
     description: obj.description,
   });
 }
+
+// ── full-body presenter jobs ────────────────────────────────────────────────
+const PRESENTER_FIELDS = {
+  id: 'id',
+  userId: 'user_id',
+  idempotencyKey: 'idempotency_key',
+  providerId: 'provider_id',
+  providerName: 'provider_name',
+  providerModel: 'provider_model',
+  engineModelId: 'engine_model_id',
+  resolution: 'resolution',
+  status: 'status',
+  characterFileId: 'character_file_id',
+  script: 'script',
+  voiceId: 'voice_id',
+  voiceName: 'voice_name',
+  language: 'language',
+  speakingStyle: 'speaking_style',
+  motionPrompt: 'motion_prompt',
+  motionExpressiveness: 'motion_expressiveness',
+  estimatedSeconds: 'estimated_seconds',
+  durationSeconds: 'duration_seconds',
+  estimatedCostKobo: 'estimated_cost_kobo',
+  isMock: 'is_mock',
+  providerJobId: 'provider_job_id',
+  providerStatus: 'provider_status',
+  audioFileId: 'audio_file_id',
+  videoFileId: 'video_file_id',
+  videoUrl: 'video_url',
+  thumbnailUrl: 'thumbnail_url',
+  message: 'message',
+  failure: 'failure',
+  failureCode: 'failure_code',
+  lastProviderError: 'last_provider_error',
+  walletStatus: 'wallet_status',
+  reservationReference: 'reservation_reference',
+  reservedAmountKobo: 'reserved_amount_kobo',
+  capturedAmountKobo: 'captured_amount_kobo',
+  releaseReference: 'release_reference',
+  reservedAt: 'reserved_at',
+  capturedAt: 'captured_at',
+  releasedAt: 'released_at',
+  completedAt: 'completed_at',
+  createdAt: 'created_at',
+  updatedAt: 'updated_at',
+};
+
+export function toPresenterJob(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    userId: row.user_id,
+    idempotencyKey: row.idempotency_key || null,
+    providerId: row.provider_id,
+    providerName: row.provider_name,
+    providerModel: row.provider_model,
+    engineModelId: row.engine_model_id,
+    resolution: row.resolution,
+    status: row.status,
+    characterFileId: row.character_file_id || null,
+    script: row.script,
+    voiceId: row.voice_id,
+    voiceName: row.voice_name || null,
+    language: row.language || 'en',
+    speakingStyle: row.speaking_style || null,
+    motionPrompt: row.motion_prompt,
+    motionExpressiveness: row.motion_expressiveness,
+    estimatedSeconds: Number(row.estimated_seconds ?? 0),
+    durationSeconds: row.duration_seconds === null || row.duration_seconds === undefined ? null : Number(row.duration_seconds),
+    estimatedCostKobo: Number(row.estimated_cost_kobo ?? 0),
+    isMock: Boolean(row.is_mock),
+    providerJobId: row.provider_job_id || null,
+    providerStatus: row.provider_status || null,
+    audioFileId: row.audio_file_id || null,
+    videoFileId: row.video_file_id || null,
+    videoUrl: row.video_url || null,
+    thumbnailUrl: row.thumbnail_url || null,
+    message: row.message || null,
+    failure: row.failure || null,
+    failureCode: row.failure_code || null,
+    lastProviderError: row.last_provider_error || null,
+    walletStatus: row.wallet_status || 'unreserved',
+    reservationReference: row.reservation_reference || null,
+    reservedAmountKobo: Number(row.reserved_amount_kobo ?? 0),
+    capturedAmountKobo: Number(row.captured_amount_kobo ?? 0),
+    releaseReference: row.release_reference || null,
+    reservedAt: iso(row.reserved_at),
+    capturedAt: iso(row.captured_at),
+    releasedAt: iso(row.released_at),
+    completedAt: iso(row.completed_at),
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  };
+}
+
+export function presenterJobColumns(obj) {
+  const out = {};
+  for (const [key, column] of Object.entries(PRESENTER_FIELDS)) {
+    if (obj[key] !== undefined) out[column] = obj[key];
+  }
+  return out;
+}
