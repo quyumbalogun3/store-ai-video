@@ -16,6 +16,7 @@ const LINKS = [
   { label: 'Home', to: '/', end: true },
   { label: 'Studio', to: '/studio' },
   { label: 'Advertising Maker', to: '/advertising' },
+  { label: 'Full-Body Presenter', to: '/full-body-presenter' },
   { label: 'Models', to: '/#models' },
   { label: 'Pricing', to: '/#pricing' },
 ];

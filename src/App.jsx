@@ -5,6 +5,7 @@ import Navbar from './components/Navbar.jsx';
 import Protected from './components/Protected.jsx';
 import Advertising from './pages/Advertising.jsx';
 import Dashboard from './pages/Dashboard.jsx';
+import FullBodyPresenter from './pages/FullBodyPresenter.jsx';
 import Home from './pages/Home.jsx';
 import Login from './pages/Login.jsx';
 import NotFound from './pages/NotFound.jsx';
@@ -46,6 +47,14 @@ export default function App() {
             element={
               <Protected>
                 <Advertising />
+              </Protected>
+            }
+          />
+          <Route
+            path="/full-body-presenter"
+            element={
+              <Protected>
+                <FullBodyPresenter />
               </Protected>
             }
           />

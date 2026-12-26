@@ -58,4 +58,9 @@ export const api = {
   advertisingJobs: () => request('/advertising/jobs'),
   advertisingJob: (id) => request(`/advertising/jobs/${id}`),
   createAdvertisingJob: (payload) => request('/advertising/jobs', { method: 'POST', body: payload }),
+  fullBodyPresenterCatalog: () => request('/full-body-presenter/catalog'),
+  fullBodyPresenterJobs: () => request('/full-body-presenter/jobs'),
+  fullBodyPresenterJob: (id) => request(`/full-body-presenter/jobs/${id}`),
+  createFullBodyPresenterJob: (payload) =>
+    request('/full-body-presenter/jobs', { method: 'POST', body: payload }),
 };
