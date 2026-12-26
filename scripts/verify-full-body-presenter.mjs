@@ -28,6 +28,10 @@ import {
   createHeyGenAvatarAdapter,
 } from '../server/services/providers/heygenAvatar.js';
 import {
+  HEYGEN_USER_ME_ENDPOINT,
+  checkHeyGenAuthentication,
+} from '../server/services/providers/heygenAuthCheck.js';
+import {
   PRESENTER_MAX_SECONDS,
   PresenterInsufficientFundsError,
   createFullBodyPresenterService,
@@ -132,6 +136,52 @@ async function adapterChecks() {
   const failed = mock.mockFail(submitted.providerJobId, { code: 'generation_failed', message: 'Rejected for test' });
   check('mock failure helper reports failed status', failed.providerStatus === 'failed' && failed.failureCode === 'generation_failed');
   globalThis.fetch = realFetch;
+}
+
+/* ---------------- read-only credential check ---------------- */
+
+async function authCheckChecks() {
+  console.log('\nHeyGen read-only authentication check');
+  const secret = 'test-heygen-secret-key';
+  const accountData = '{"data":{"email":"private@example.com","username":"private-user"}}';
+  const keys = (body) => Object.keys(body).sort().join(',');
+
+  const configured = avatarProviderStatus({ HEYGEN_API_KEY: secret });
+  check('saved key presence never enables live transportation', configured.keyPresent === true && configured.liveEnabled === false && configured.ready === false && configured.connected === false && /disabled/i.test(configured.message));
+
+  let missingFetchCalled = false;
+  const missing = await checkHeyGenAuthentication({
+    env: {},
+    fetchImpl: async () => {
+      missingFetchCalled = true;
+      return new Response(accountData, { status: 200 });
+    },
+  });
+  check('missing key fails safely without an outbound call', missing.httpStatus === 503 && missing.body.authenticated === false && keys(missing.body) === 'authenticated,message' && /not configured/i.test(missing.body.message) && missingFetchCalled === false);
+
+  const calls = [];
+  const success = await checkHeyGenAuthentication({
+    env: { HEYGEN_API_KEY: secret },
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      return new Response(accountData, { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+  });
+  const sentHeaders = new Headers(calls[0]?.init?.headers);
+  check('calls exact official endpoint with GET and X-Api-Key', calls.length === 1 && calls[0].url === 'https://api.heygen.com/v3/users/me' && HEYGEN_USER_ME_ENDPOINT === 'https://api.heygen.com/v3/users/me' && calls[0].init.method === 'GET' && sentHeaders.get('x-api-key') === secret && calls[0].init.body === undefined && calls[0].init.redirect === 'error');
+  check('success returns only authenticated/message without key or account data', success.httpStatus === 200 && success.body.authenticated === true && keys(success.body) === 'authenticated,message' && !JSON.stringify(success).includes(secret) && !JSON.stringify(success).includes('private@example.com') && !JSON.stringify(success).includes('private-user'));
+
+  const rejected = await checkHeyGenAuthentication({
+    env: { HEYGEN_API_KEY: secret },
+    fetchImpl: async () => new Response(accountData, { status: 401 }),
+  });
+  check('rejected key returns a safe failure message only', rejected.httpStatus === 502 && rejected.body.authenticated === false && keys(rejected.body) === 'authenticated,message' && /rejected the API key/i.test(rejected.body.message) && !JSON.stringify(rejected).includes(secret) && !JSON.stringify(rejected).includes('private@example.com'));
+
+  const unreachable = await checkHeyGenAuthentication({
+    env: { HEYGEN_API_KEY: secret },
+    fetchImpl: async () => { throw new TypeError('network failure'); },
+  });
+  check('network failure returns a safe error without leaking internals', unreachable.httpStatus === 502 && unreachable.body.authenticated === false && keys(unreachable.body) === 'authenticated,message' && !/network failure|test-heygen/i.test(JSON.stringify(unreachable)));
 }
 
 /* ---------------- in-memory service repo ---------------- */
@@ -537,6 +587,9 @@ async function apiChecks() {
     check('catalog exposes wallet balance', typeof catalog.json?.wallet?.balanceKobo === 'number' && catalog.json?.wallet?.currency === 'NGN');
     check('catalog exposes no secret fields', !/apiKey|authorization|x-api-key|secret/i.test(catalog.text));
 
+    const authCheck = await api('/api/health/heygen');
+    check('HeyGen auth health route returns safe not-configured failure', authCheck.status === 503 && authCheck.json?.authenticated === false && /not configured/i.test(authCheck.json?.message || '') && Object.keys(authCheck.json || {}).sort().join(',') === 'authenticated,message' && !/apiKey|authorization|x-api-key|secret|email/i.test(authCheck.text));
+
     const upload = await api('/api/files', {
       method: 'POST',
       cookie: aliceCookie,
@@ -641,6 +694,7 @@ async function migrationChecks() {
 
 async function main() {
   await adapterChecks();
+  await authCheckChecks();
   await serviceChecks();
   await migrationChecks();
   await apiChecks();

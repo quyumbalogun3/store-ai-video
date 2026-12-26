@@ -78,6 +78,7 @@ import {
   defaultFullBodyPresenterService,
 } from './services/fullBodyPresenter.js';
 import { HeyGenAvatarNotConnectedError } from './services/providers/heygenAvatar.js';
+import { checkHeyGenAuthentication } from './services/providers/heygenAuthCheck.js';
 import {
   StorageValidationError,
   buildStorageKey,
@@ -174,6 +175,25 @@ function authLimiter(req, res, next) {
     return res.status(429).json({
       error: 'rate_limited',
       message: 'Too many attempts. Please wait a few minutes and try again.',
+    });
+  }
+  return next();
+}
+
+const heygenAuthCheckAttempts = new Map();
+function heygenAuthCheckLimiter(req, res, next) {
+  const key = req.ip || 'unknown';
+  const now = Date.now();
+  const entry = heygenAuthCheckAttempts.get(key);
+  if (!entry || entry.resetAt < now) {
+    heygenAuthCheckAttempts.set(key, { count: 1, resetAt: now + 10 * 60 * 1000 });
+    return next();
+  }
+  entry.count += 1;
+  if (entry.count > 20) {
+    return res.status(429).json({
+      authenticated: false,
+      message: 'Too many HeyGen authentication checks. Please try again later.',
     });
   }
   return next();
@@ -282,6 +302,15 @@ api.get('/health', async (req, res) => {
     database,
     storage,
   });
+});
+
+/* Read-only HeyGen credential probe. The key stays server-side, the provider
+   response body is discarded, and the public response contains only a safe
+   boolean and message. Rate limiting limits provider calls. */
+api.get('/health/heygen', heygenAuthCheckLimiter, async (req, res) => {
+  const result = await checkHeyGenAuthentication();
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(result.httpStatus).json(result.body);
 });
 
 api.get('/catalog', (req, res) => {
