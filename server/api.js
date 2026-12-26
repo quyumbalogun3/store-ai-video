@@ -207,8 +207,9 @@ function publicFile(file, url = null) {
 }
 
 async function publicGeneration(generation) {
+  const sourceFileId = generation.sourceFileId || generation.imageFileId || null;
   const [thumbnail, storedVideo, voiceUrl] = await Promise.all([
-    fileUrl(generation.imageFileId, generation.userId),
+    fileUrl(sourceFileId, generation.userId),
     generation.videoFileId ? fileUrl(generation.videoFileId, generation.userId) : null,
     generation.voiceFileId ? fileUrl(generation.voiceFileId, generation.userId) : null,
   ]);
@@ -234,7 +235,7 @@ async function publicGeneration(generation) {
     createdAt: generation.createdAt,
     completedAt: generation.completedAt || null,
     imageName: generation.imageName || null,
-    imageFileId: generation.imageFileId || null,
+    imageFileId: sourceFileId,
     voiceFileId: generation.voiceFileId || null,
     providerId: generation.providerId || null,
     providerName: generation.providerName || null,
@@ -1156,6 +1157,7 @@ api.post('/generations', requireAuth, async (req, res, next) => {
       durationSeconds,
       aspectRatio: 'auto',
       imageName: imageFile.originalName || null,
+      sourceFileId: imageFile.id,
       imageFileId: imageFile.id,
       voiceFileId: audioFile.id,
       voiceId: voice?.id || voiceId || null,

@@ -18,6 +18,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { generationColumns, toGeneration } from '../server/db/mappers.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
@@ -462,6 +463,15 @@ async function main() {
   } finally {
     await stopServer(r2.child);
   }
+
+  /* ---------------------------------------------------------------- */
+  console.log('\nGeneration row mapping');
+  /* ---------------------------------------------------------------- */
+  const columns = generationColumns({ id: 'gen-123', sourceFileId: 'file-456', userId: 'user-1', prompt: 'hi' });
+  check('generation insert persists the caller id', columns.id === 'gen-123', JSON.stringify(columns));
+  check('generation insert persists the source image file id', columns.source_file_id === 'file-456', JSON.stringify(columns));
+  const mapped = toGeneration({ id: 'gen-123', user_id: 'user-1', source_file_id: 'file-456', status: 'queued' });
+  check('generation row exposes sourceFileId', mapped?.sourceFileId === 'file-456', JSON.stringify(mapped));
 
   await fs.rm(dataDir, { recursive: true, force: true });
   await fs.rm(brokenDir, { recursive: true, force: true });

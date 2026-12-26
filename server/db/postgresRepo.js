@@ -388,6 +388,7 @@ export function createPostgresRepo({ connectionString, label = 'supabase', ssl: 
     async updateGeneration(id, userId, patch) {
       if (!UUID_RE.test(String(id)) || !UUID_RE.test(String(userId))) return null;
       const values = generationColumns({ ...patch, updatedAt: new Date() });
+      delete values.id;
       if (!Object.keys(values).length) return repo.getGeneration(id, userId);
       const { text, params } = updateSql('public.generations', values, { id, user_id: userId });
       const { rows } = await run(text, params);

@@ -42,6 +42,7 @@ export function userInsert({ name, email, passwordHash }) {
 
 // ── generations ─────────────────────────────────────────────────────────────
 const GENERATION_FIELDS = {
+  id: 'id',
   userId: 'user_id',
   prompt: 'prompt',
   modelId: 'model_id',
