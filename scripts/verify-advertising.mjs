@@ -628,7 +628,7 @@ async function avatarApiChecks() {
       res.end(JSON.stringify({ data: [{ b64_json: PNG_1PX }] }));
     });
   });
-  await new Promise((resolve) => stub.listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve) => stub.listen(0, '0.0.0.0', resolve));
   const stubPort = stub.address().port;
   const stubBase = `http://127.0.0.1:${stubPort}`;
 
