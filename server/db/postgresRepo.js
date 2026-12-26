@@ -3,9 +3,11 @@ import {
   advertisingColumns,
   fileColumns,
   generationColumns,
+  presenterJobColumns,
   toAdvertisingJob,
   toFile,
   toGeneration,
+  toPresenterJob,
   toTransaction,
   toUser,
   transactionColumns,
@@ -340,6 +342,139 @@ export function createPostgresRepo({ connectionString, label = 'supabase', ssl: 
       }
     },
 
+    /** Atomic hold for a real Full-Body Presenter generation. */
+    async reserveWallet({ userId, amountKobo, reference, description = null }) {
+      const amount = Math.round(Number(amountKobo) || 0);
+      if (!UUID_RE.test(String(userId))) return { reserved: false, amountKobo: amount, balanceKobo: 0 };
+      if (amount <= 0) return { reserved: false, amountKobo: 0, balanceKobo: (await repo.getWallet(userId)).balanceKobo };
+      const client = await ensurePool();
+      const conn = await client.connect();
+      try {
+        await conn.query('begin');
+        const duplicate = await conn.query('select 1 from public.wallet_transactions where reference = $1', [reference]);
+        if (duplicate.rows.length) throw new DbConflictError('That transaction reference was already recorded.', { code: 'duplicate_reference' });
+        const debit = await conn.query(
+          `update public.profiles
+              set wallet_balance_kobo = wallet_balance_kobo - $1, updated_at = now()
+            where id = $2 and wallet_balance_kobo >= $1
+        returning wallet_balance_kobo`,
+          [amount, userId],
+        );
+        if (!debit.rows.length) {
+          const current = await conn.query('select wallet_balance_kobo from public.profiles where id = $1', [userId]);
+          await conn.query('rollback');
+          return { reserved: false, amountKobo: amount, balanceKobo: Number(current.rows[0]?.wallet_balance_kobo ?? 0) };
+        }
+        const inserted = await conn.query(
+          `insert into public.wallet_transactions (user_id, kind, amount_kobo, status, reference, description)
+           values ($1, 'charge', $2, 'pending', $3, $4)
+           returning *`,
+          [userId, -amount, reference, description],
+        );
+        await conn.query('commit');
+        return {
+          reserved: true,
+          amountKobo: amount,
+          balanceKobo: Number(debit.rows[0].wallet_balance_kobo),
+          transaction: toTransaction(inserted.rows[0]),
+        };
+      } catch (error) {
+        await conn.query('rollback').catch(() => {});
+        throw translate(error);
+      } finally {
+        conn.release();
+      }
+    },
+
+    async captureWallet({ userId, reference }) {
+      if (!UUID_RE.test(String(userId))) return { captured: false };
+      const client = await ensurePool();
+      const conn = await client.connect();
+      try {
+        await conn.query('begin');
+        const found = await conn.query(
+          "select * from public.wallet_transactions where user_id = $1 and reference = $2 and kind = 'charge' for update",
+          [userId, reference],
+        );
+        const row = found.rows[0];
+        if (!row || row.status === 'failed') {
+          await conn.query('rollback');
+          return { captured: false };
+        }
+        if (row.status === 'succeeded') {
+          await conn.query('commit');
+          return { captured: true, capturedKobo: Math.abs(Number(row.amount_kobo) || 0), transaction: toTransaction(row) };
+        }
+        if (row.status !== 'pending') {
+          await conn.query('rollback');
+          return { captured: false, transaction: toTransaction(row) };
+        }
+        const updated = await conn.query(
+          "update public.wallet_transactions set status = 'succeeded' where id = $1 returning *",
+          [row.id],
+        );
+        await conn.query('commit');
+        return { captured: true, capturedKobo: Math.abs(Number(updated.rows[0].amount_kobo) || 0), transaction: toTransaction(updated.rows[0]) };
+      } catch (error) {
+        await conn.query('rollback').catch(() => {});
+        throw translate(error);
+      } finally {
+        conn.release();
+      }
+    },
+
+    async releaseWallet({ userId, reference, releaseReference, description = null }) {
+      if (!UUID_RE.test(String(userId))) return { released: false, refundedKobo: 0 };
+      const client = await ensurePool();
+      const conn = await client.connect();
+      try {
+        await conn.query('begin');
+        const found = await conn.query(
+          "select * from public.wallet_transactions where user_id = $1 and reference = $2 and kind = 'charge' for update",
+          [userId, reference],
+        );
+        const row = found.rows[0];
+        if (!row) {
+          await conn.query('rollback');
+          return { released: false, refundedKobo: 0 };
+        }
+        if (row.status === 'failed') {
+          await conn.query('commit');
+          return { released: true, refundedKobo: 0, alreadyReleased: true };
+        }
+        if (row.status !== 'pending') {
+          await conn.query('rollback');
+          return { released: false, refundedKobo: 0, captured: true };
+        }
+        const duplicate = await conn.query('select 1 from public.wallet_transactions where reference = $1', [releaseReference]);
+        if (duplicate.rows.length) throw new DbConflictError('That release reference was already recorded.', { code: 'duplicate_reference' });
+        const amount = Math.abs(Number(row.amount_kobo) || 0);
+        await conn.query("update public.wallet_transactions set status = 'failed' where id = $1", [row.id]);
+        const credit = await conn.query(
+          'update public.profiles set wallet_balance_kobo = wallet_balance_kobo + $1, updated_at = now() where id = $2 returning wallet_balance_kobo',
+          [amount, userId],
+        );
+        const refund = await conn.query(
+          `insert into public.wallet_transactions (user_id, kind, amount_kobo, status, reference, description)
+           values ($1, 'refund', $2, 'succeeded', $3, $4)
+           returning *`,
+          [userId, amount, releaseReference, description],
+        );
+        await conn.query('commit');
+        return {
+          released: true,
+          refundedKobo: amount,
+          balanceKobo: Number(credit.rows[0]?.wallet_balance_kobo ?? 0),
+          refund: toTransaction(refund.rows[0]),
+        };
+      } catch (error) {
+        await conn.query('rollback').catch(() => {});
+        throw translate(error);
+      } finally {
+        conn.release();
+      }
+    },
+
     // ── generations ─────────────────────────────────────────────────────────
     async createGeneration(generation) {
       const values = generationColumns(generation);
@@ -430,6 +565,61 @@ export function createPostgresRepo({ connectionString, label = 'supabase', ssl: 
       const { text, params } = updateSql('public.advertising_jobs', values, { id, user_id: userId });
       const { rows } = await run(text, params);
       return toAdvertisingJob(rows[0]);
+    },
+
+    // ── full-body presenter jobs ────────────────────────────────────────────
+    async createPresenterJob(job) {
+      const values = presenterJobColumns(job);
+      const { text, params } = insertSql('public.full_body_presenter_jobs', values);
+      const { rows } = await run(text, params);
+      return toPresenterJob(rows[0]);
+    },
+
+    async findPresenterJobByIdempotencyKey(userId, key) {
+      if (!key || !UUID_RE.test(String(userId))) return null;
+      const { rows } = await run(
+        'select * from public.full_body_presenter_jobs where user_id = $1 and idempotency_key = $2 limit 1',
+        [userId, key],
+      );
+      return toPresenterJob(rows[0]);
+    },
+
+    async findActivePresenterJob(userId) {
+      if (!UUID_RE.test(String(userId))) return null;
+      const { rows } = await run(
+        "select * from public.full_body_presenter_jobs where user_id = $1 and status in ('queued', 'processing') order by created_at desc limit 1",
+        [userId],
+      );
+      return toPresenterJob(rows[0]);
+    },
+
+    async getPresenterJob(id, userId) {
+      if (!UUID_RE.test(String(id)) || !UUID_RE.test(String(userId))) return null;
+      const { rows } = await run(
+        'select * from public.full_body_presenter_jobs where id = $1 and user_id = $2 limit 1',
+        [id, userId],
+      );
+      return toPresenterJob(rows[0]);
+    },
+
+    async listPresenterJobs(userId, limit = 50) {
+      if (!UUID_RE.test(String(userId))) return [];
+      const { text, params } = selectSql(
+        'public.full_body_presenter_jobs',
+        { user_id: userId },
+        { order: 'created_at desc', limit },
+      );
+      const { rows } = await run(text, params);
+      return rows.map(toPresenterJob);
+    },
+
+    async updatePresenterJob(id, userId, patch) {
+      if (!UUID_RE.test(String(id)) || !UUID_RE.test(String(userId))) return null;
+      const values = presenterJobColumns({ ...patch, updatedAt: new Date() });
+      if (!Object.keys(values).length) return repo.getPresenterJob(id, userId);
+      const { text, params } = updateSql('public.full_body_presenter_jobs', values, { id, user_id: userId });
+      const { rows } = await run(text, params);
+      return toPresenterJob(rows[0]);
     },
 
     // ── files ───────────────────────────────────────────────────────────────
