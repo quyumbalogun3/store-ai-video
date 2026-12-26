@@ -28,8 +28,8 @@ create table if not exists public.full_body_presenter_jobs (
   language text not null default 'en',
   speaking_style text,
   motion_prompt text not null check (char_length(motion_prompt) between 4 and 1200),
-  motion_expressiveness text not null default 'balanced'
-    check (motion_expressiveness in ('subtle', 'balanced', 'expressive')),
+  motion_expressiveness text not null default 'default'
+    check (motion_expressiveness in ('default', 'less')),
   estimated_seconds integer not null check (estimated_seconds between 1 and 600),
   duration_seconds integer check (duration_seconds between 1 and 600),
   estimated_cost_kobo bigint not null default 0 check (estimated_cost_kobo >= 0),
