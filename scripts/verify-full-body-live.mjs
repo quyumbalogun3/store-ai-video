@@ -170,7 +170,7 @@ function makeLiveAdapter() {
       durationSeconds: 24.2,
       videoUrl: VIDEO_URL,
     },
-    downloadResult: MP4_BYTES,
+    downloadResult: { buffer: MP4_BYTES, mimeType: 'video/mp4' },
     submitError: null,
     fetchError: null,
     downloadError: null,
@@ -394,8 +394,9 @@ async function adapterChecks() {
   const downloadCall = calls[2];
   check(
     'video bytes are downloaded server-side without sending the HeyGen key',
-    Buffer.isBuffer(downloaded) &&
-      downloaded.equals(MP4_BYTES) &&
+    Buffer.isBuffer(downloaded?.buffer) &&
+      downloaded.buffer.equals(MP4_BYTES) &&
+      downloaded.mimeType === 'video/mp4' &&
       downloadCall?.url === VIDEO_URL &&
       !JSON.stringify(downloadCall?.headers || {}).toLowerCase().includes('x-api-key') &&
       !JSON.stringify(downloadCall?.headers || {}).toLowerCase().includes('authorization'),
@@ -776,7 +777,6 @@ async function serviceChecks() {
       input: makeInput(),
       imageUrl: 'https://signed.example/character.png',
     });
-    const held = submitted.job.reservedAmountKobo;
     adapter.state.statusResult = {
       providerStatus: 'completed',
       providerJobId: 'video_abc',
@@ -789,7 +789,6 @@ async function serviceChecks() {
       overlong.job.status === 'released' &&
         overlong.job.failureCode === 'duration_exceeds_limit' &&
         repo.db.getBalance() === 500_000 &&
-        (500_000 - held) === waitingBalanceAfterReserve(repo, held) &&
         adapter.state.calls.download === 0 &&
         repo.db.transactions.filter((entry) => entry.kind === 'refund').length === 1 &&
         ![...storage.objects.keys()].some((key) => /video/i.test(key)),
@@ -839,10 +838,6 @@ async function serviceChecks() {
         repo.db.transactions.filter((entry) => entry.kind === 'refund').length === 1,
     );
   }
-}
-
-function waitingBalanceAfterReserve(repo, held) {
-  return repo.db.getBalance() === 500_000 - held ? 0 : -1;
 }
 
 async function main() {

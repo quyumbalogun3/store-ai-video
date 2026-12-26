@@ -354,11 +354,11 @@ export function createFullBodyPresenterService({
         });
       }
       if (!storage) throw new Error('Storage is required to archive generated presenter voices.');
-      const audioKey = buildStorageKey({ userId, kind: 'audio', extension: 'wav', id: `${jobId}-presenter` });
+      const audioKey = buildStorageKey({ userId, kind: 'generated_audio', extension: 'wav', id: `${jobId}-presenter` });
       await storage.putObject({ key: audioKey, body: audioBuffer, contentType: 'audio/wav' });
       const audioFile = await repo.createFile({
         userId,
-        kind: 'audio',
+        kind: 'generated_audio',
         storageProvider: storage.mode || 'private',
         storageKey: audioKey,
         mimeType: 'audio/wav',
@@ -576,6 +576,7 @@ export function createFullBodyPresenterService({
     }
 
     let videoBuffer = remote.videoBuffer;
+    let videoMimeType = remote.mimeType || null;
     if (!Buffer.isBuffer(videoBuffer) || videoBuffer.length === 0) {
       if (!remote.videoUrl) {
         return failJob({
@@ -586,7 +587,13 @@ export function createFullBodyPresenterService({
         });
       }
       try {
-        videoBuffer = await adapter.downloadVideo(remote.videoUrl);
+        const downloaded = await adapter.downloadVideo(remote.videoUrl);
+        if (Buffer.isBuffer(downloaded)) {
+          videoBuffer = downloaded;
+        } else {
+          videoBuffer = downloaded?.buffer;
+          videoMimeType = downloaded?.mimeType || videoMimeType;
+        }
       } catch (error) {
         if (error?.retryable) throw error;
         return failJob({
@@ -606,6 +613,7 @@ export function createFullBodyPresenterService({
         ...remote,
         providerStatus: 'completed',
         videoBuffer,
+        mimeType: videoMimeType,
         videoUrl: null,
       },
     });
