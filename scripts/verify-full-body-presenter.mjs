@@ -454,8 +454,13 @@ async function serviceChecks() {
   });
   check('capture happens only after verified completion', completedLive.job.status === 'completed' && completedLive.job.walletStatus === 'captured' && completedLive.job.capturedAmountKobo === heldAmount);
   check('capture does not double-charge the wallet', liveRepo.db.balance(ALICE) === beforeCompleteBalance && liveRepo.db.transactions.filter((entry) => entry.kind === 'refund').length === 0);
+  const storedAfterFirst = liveStorage.objects.size;
+  const videoKeysAfterFirst = [...liveStorage.objects.keys()].filter((key) => /video/i.test(key)).length;
   const capturedAgain = await live.completeJob({ jobId: submitted.job.id, userId: ALICE, result: { providerStatus: 'completed', durationSeconds: 18 } });
-  check('double completion does not double-capture or re-archive', capturedAgain.duplicate === true && liveStorage.objects.size === 1 && liveRepo.db.balance(ALICE) === beforeCompleteBalance);
+  check(
+    'double completion does not double-capture or re-archive',
+    capturedAgain.duplicate === true && liveStorage.objects.size === storedAfterFirst && videoKeysAfterFirst === 1 && liveRepo.db.balance(ALICE) === beforeCompleteBalance,
+  );
 
   /* Failure releases the hold exactly once */
   const failSubmit = await live.submitJob({ userId: ALICE, input: makeInput(liveVoice), imageUrl: 'https://signed.example/character.png' });
