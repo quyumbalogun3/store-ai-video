@@ -60,7 +60,9 @@ export function createR2Storage(config) {
     client = new S3Client({
       region: 'auto',
       endpoint: `https://${config.accountId}.r2.cloudflarestorage.com`,
-      forcePathStyle: true,
+      // Cloudflare's official JS SDK example uses virtual-hosted style:
+      // <bucket>.<account>.r2.cloudflarestorage.com. Path-style HEAD requests
+      // are rejected by R2 with HTTP 400 on current SDK versions.
       credentials: {
         accessKeyId: config.accessKeyId,
         secretAccessKey: config.secretAccessKey,
