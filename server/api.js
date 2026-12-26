@@ -1192,8 +1192,15 @@ api.post('/generations', requireAuth, async (req, res, next) => {
     const mediaInput = async (file) => {
       const url = await providerFetchUrl(file);
       if (url && /^https:\/\//i.test(url)) return url;
-      const stored = await getStorage().getObject({ key: file.storageKey });
-      return `data:${file.mimeType};base64,${Buffer.from(stored.body).toString('base64')}`;
+      try {
+        const stored = await getStorage().getObject({ key: file.storageKey });
+        return `data:${file.mimeType};base64,${Buffer.from(stored.body).toString('base64')}`;
+      } catch {
+        throw new ProviderError(
+          `The ${file.kind === 'generated_audio' ? 'generated voice' : 'uploaded image'} is no longer available in temporary storage (files are cleared on redeploy). Upload the image and generate the voice again. Nothing was sent to the video provider.`,
+          { provider: INFINITETALK_PROVIDER_ID, code: 'media_unavailable', status: 400 },
+        );
+      }
     };
 
     try {
