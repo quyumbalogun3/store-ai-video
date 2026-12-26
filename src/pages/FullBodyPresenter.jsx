@@ -32,6 +32,29 @@ const FALLBACK_LIMITS = {
   motionPromptMaxChars: 1200,
 };
 
+const MOVEMENT_SUGGESTIONS = [
+  {
+    label: 'Stand, walk, turn and sit',
+    text: 'Stand up, walk towards the camera, turn around, wave both hands and sit down.',
+  },
+  {
+    label: 'Walk towards camera',
+    text: 'Stand up confidently and walk towards the camera while speaking.',
+  },
+  {
+    label: 'Wave both hands',
+    text: 'Stand up, wave both hands naturally and smile while speaking.',
+  },
+  {
+    label: 'Turn around',
+    text: 'Stand up, turn around slowly and then face the camera again.',
+  },
+  {
+    label: 'Smile and gesture',
+    text: 'Smile warmly and use natural hand gestures while speaking.',
+  },
+];
+
 function presenterStatusLabel(status) {
   switch (status) {
     case 'awaiting_provider':
@@ -545,24 +568,25 @@ export default function FullBodyPresenter() {
                 <div className="gen-head">
                   <div>
                     <span className="eyebrow">Step 3</span>
-                    <h2>Movement direction</h2>
+                    <h2>Character Movement Instructions</h2>
                   </div>
                 </div>
 
                 <div className="field">
                   <div className="field-label-row">
                     <label htmlFor="fbp-motion">Describe the movement</label>
-                    <span className="field-hint">
-                      {motionPrompt.trim().length}/{limits.motionPromptMaxChars}
+                    <span className="field-hint" aria-live="polite">
+                      {motionPrompt.length}/{limits.motionPromptMaxChars}
                     </span>
                   </div>
                   <textarea
                     id="fbp-motion"
                     name="fbp-motion"
+                    rows={4}
                     className="input textarea"
                     value={motionPrompt}
                     maxLength={limits.motionPromptMaxChars}
-                    placeholder="e.g. Stand up confidently, walk forward two steps, open both hands while speaking and smile toward the camera."
+                    placeholder="Example: Stand up, walk towards the camera, turn around, wave both hands and sit down."
                     onChange={(event) => {
                       setMotionPrompt(event.target.value);
                       if (errors.motionPrompt) {
@@ -580,6 +604,31 @@ export default function FullBodyPresenter() {
                       hand gestures and facial expressions in words.
                     </p>
                   )}
+                  <p className="field-hint" style={{ marginTop: 10 }}>
+                    Example movement suggestions — tap one to fill the box:
+                  </p>
+                  <div
+                    className="chip-row"
+                    role="group"
+                    aria-label="Example movement suggestions"
+                    style={{ marginTop: 8 }}
+                  >
+                    {MOVEMENT_SUGGESTIONS.map((suggestion) => (
+                      <button
+                        key={suggestion.label}
+                        type="button"
+                        className={`chip ${motionPrompt === suggestion.text ? 'is-active' : ''}`}
+                        onClick={() => {
+                          setMotionPrompt(suggestion.text);
+                          if (errors.motionPrompt) {
+                            setErrors((current) => ({ ...current, motionPrompt: undefined }));
+                          }
+                        }}
+                      >
+                        {suggestion.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <div className="field">
