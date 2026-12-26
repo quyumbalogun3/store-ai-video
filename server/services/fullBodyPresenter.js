@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { NGN_PER_USD_DEFAULT, ngnPerUsd } from '../models.js';
+import { NGN_PER_USD_DEFAULT, ngnPerUsd, ttsUsdPer1000Chars } from '../models.js';
 import {
   LANGUAGES,
   STYLES,
   VOICES,
   estimateSpeechSeconds,
+  measureWavDurationMs,
+  synthesizeSpeech,
+  ttsStatus,
 } from './providers/textToSpeech.js';
 import {
   HEYGEN_AVATAR_MAX_MOTION_PROMPT,
@@ -69,27 +72,57 @@ export class PresenterInsufficientFundsError extends Error {
   }
 }
 
-export function presenterPricing(env = process.env) {
-  const usdPerMinute = PRESENTER_USD_PER_MINUTE;
-  const perUsd = ngnPerUsd(env);
+function presenterProviderStatus(env = process.env) {
+  const base = avatarProviderStatus(env);
+  const speech = ttsStatus(env);
+  if (!base.liveEnabled) {
+    return { ...base, speechReady: speech.connected };
+  }
+  const speechMissing = speech.connected
+    ? []
+    : (Array.isArray(speech.missingEnv) && speech.missingEnv.length ? speech.missingEnv : ['ELEVENLABS_API_KEY']);
+  const missingEnv = [...new Set([...(base.missingEnv || []), ...speechMissing])];
+  const ready = Boolean(base.ready && speech.connected);
   return {
-    currency: 'NGN',
-    usdPerMinute,
-    ngnPerUsd: perUsd,
-    ngnPerUsdDefault: NGN_PER_USD_DEFAULT,
-    ngnPerMinuteKobo: Math.round(usdPerMinute * perUsd * 100),
+    ...base,
+    connected: ready,
+    ready,
+    speechReady: speech.connected,
+    missingEnv,
+    message: ready
+      ? 'HeyGen Avatar 6 Turbo and ElevenLabs voice generation are configured.'
+      : `Provider not connected — add ${missingEnv.join(' and ') || 'the required provider keys'} in Settings → Environment variables.`,
   };
 }
 
-export function estimatePresenterCostKobo(estimatedSeconds, env = process.env) {
+export function presenterPricing(env = process.env) {
+  const usdPerMinute = PRESENTER_USD_PER_MINUTE;
+  const perUsd = ngnPerUsd(env);
+  const speechUsdPer1000Chars = ttsUsdPer1000Chars(env);
+  return {
+    currency: 'NGN',
+    estimateOnly: true,
+    usdPerMinute,
+    speechUsdPer1000Chars,
+    ngnPerUsd: perUsd,
+    ngnPerUsdDefault: NGN_PER_USD_DEFAULT,
+    ngnPerMinuteKobo: Math.round(usdPerMinute * perUsd * 100),
+    ngnPer1000CharsKobo: Math.round(speechUsdPer1000Chars * perUsd * 100),
+  };
+}
+
+export function estimatePresenterCostKobo(estimatedSeconds, env = process.env, scriptCharacters = 0) {
   const seconds = Math.max(0, Math.min(PRESENTER_MAX_SECONDS, Math.ceil(Number(estimatedSeconds) || 0)));
+  const characters = Math.max(0, Number(scriptCharacters) || 0);
   const pricing = presenterPricing(env);
-  return Math.round((seconds / 60) * pricing.usdPerMinute * pricing.ngnPerUsd * 100);
+  const renderKobo = Math.round((seconds / 60) * pricing.usdPerMinute * pricing.ngnPerUsd * 100);
+  const voiceKobo = Math.round((characters / 1000) * pricing.speechUsdPer1000Chars * pricing.ngnPerUsd * 100);
+  return renderKobo + voiceKobo;
 }
 
 export function presenterCatalog(env = process.env) {
   return {
-    provider: avatarProviderStatus(env),
+    provider: presenterProviderStatus(env),
     model: {
       id: HEYGEN_AVATAR_PROVIDER_ID,
       engineModelId: HEYGEN_AVATAR_MODEL,
@@ -180,16 +213,17 @@ export function createFullBodyPresenterService({
   storage,
   adapter = createHeyGenAvatarAdapter(),
   env = process.env,
+  synthesize = synthesizeSpeech,
 } = {}) {
   if (!repo) throw new Error('A repository is required for the Full-Body Presenter service.');
 
-  const providerStatus = () => avatarProviderStatus(env);
+  const providerStatus = () => presenterProviderStatus(env);
 
   async function submitJob({ userId, input = {}, imageUrl = null }) {
     if (!userId) throw new PresenterValidationError('Sign in to use the Full-Body Presenter.', 'unauthenticated');
     const normalized = await validatePresenterInput(repo, userId, input);
     const pricing = presenterPricing(env);
-    const estimatedCostKobo = estimatePresenterCostKobo(normalized.estimatedSeconds, env);
+    const estimatedCostKobo = estimatePresenterCostKobo(normalized.estimatedSeconds, env, normalized.script.length);
 
     if (normalized.idempotencyKey) {
       const existing = await repo.findPresenterJobByIdempotencyKey(userId, normalized.idempotencyKey);
@@ -458,7 +492,7 @@ export function defaultFullBodyPresenterService({ repo, storage, env = process.e
   return createFullBodyPresenterService({
     repo,
     storage,
-    adapter: createHeyGenAvatarAdapter(),
+    adapter: createHeyGenAvatarAdapter({ env }),
     env,
   });
 }
