@@ -925,7 +925,15 @@ api.post('/generations/voice', requireAuth, async (req, res, next) => {
         return res.status(503).json({ error: 'provider_not_connected', message: error.message });
       }
       if (error instanceof ProviderError) {
-        return res.status(error.status === 503 ? 503 : 502).json({
+        console.warn('[voice] provider error', {
+          code: error.code || 'tts_failed',
+          providerStatus: error.status || null,
+          message: error.message,
+        });
+        /* 502 is rewritten to a generic page by the hosting edge, so dependency
+           failures use 424 and stay readable JSON for the browser. */
+        const status = error.status === 400 ? 400 : error.status === 503 ? 503 : 424;
+        return res.status(status).json({
           error: error.code || 'tts_failed',
           message: error.message,
         });

@@ -329,6 +329,12 @@ export async function synthesizeSpeech(
         signal: AbortSignal.timeout(120000),
       });
     } catch (error) {
+      console.warn('[tts] request failed', {
+        provider: TTS_PROVIDER_ID,
+        chunk: `${index + 1}/${chunks.length}`,
+        errorName: error?.name || 'Error',
+        errorMessage: error?.message || 'unknown',
+      });
       throw new ProviderError(
         error?.name === 'TimeoutError' || error?.name === 'AbortError'
           ? `${TTS_PROVIDER_NAME} did not respond in time while generating part ${index + 1} of ${chunks.length}. No audio was saved.`
@@ -339,12 +345,20 @@ export async function synthesizeSpeech(
 
     if (!response.ok) {
       let detail = '';
+      let raw = '';
       try {
-        const payload = await response.json();
+        raw = await response.text();
+        const payload = JSON.parse(raw);
         detail = payload?.detail?.message || payload?.detail?.status || payload?.message || '';
       } catch {
-        /* non-JSON error body */
+        detail = raw.trim().slice(0, 240);
       }
+      console.warn('[tts] provider rejected request', {
+        provider: TTS_PROVIDER_ID,
+        chunk: `${index + 1}/${chunks.length}`,
+        status: response.status,
+        detail: String(detail).replace(/\s+/g, ' ').slice(0, 240),
+      });
       if (response.status === 401 || response.status === 403) {
         throw new ProviderError(
           `${TTS_PROVIDER_NAME} rejected the API key. Check ELEVENLABS_API_KEY in Settings.`,
