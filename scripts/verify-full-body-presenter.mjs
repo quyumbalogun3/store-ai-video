@@ -545,7 +545,7 @@ async function apiChecks() {
       body: { kind: 'source_image', dataUrl: imageDataUrl, filename: 'bob-character.png' },
     });
     const bobFileId = bobUpload.json?.file?.id;
-    check("bob's upload is not public or exposing storage keys", bobUpload.status === 201 && !/storageKey|https?:\\/\\/.*r2/i.test(bobUpload.text));
+    check("bob's upload is not public or exposing storage keys", bobUpload.status === 201 && !/storageKey|https?:\/\/.*r2/i.test(bobUpload.text));
 
     const voiceId = catalog.json.voices[0].id;
     const body = {
