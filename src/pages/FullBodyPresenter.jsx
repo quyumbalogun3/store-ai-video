@@ -264,10 +264,13 @@ export default function FullBodyPresenter() {
   const pricing = catalog?.pricing || null;
 
   const estimatedSeconds = useMemo(() => estimateSecondsFor(script), [script]);
+  const scriptCharacters = script.trim().length;
   const estimateCostKobo = useMemo(() => {
     if (!pricing?.ngnPerMinuteKobo || !estimatedSeconds) return 0;
-    return Math.round((estimatedSeconds / 60) * pricing.ngnPerMinuteKobo);
-  }, [pricing, estimatedSeconds]);
+    const renderKobo = Math.round((estimatedSeconds / 60) * pricing.ngnPerMinuteKobo);
+    const voiceKobo = Math.round((scriptCharacters / 1000) * (pricing.ngnPer1000CharsKobo || 0));
+    return renderKobo + voiceKobo;
+  }, [pricing, estimatedSeconds, scriptCharacters]);
 
   const selectedVoice = voices.find((entry) => entry.id === voiceId) || null;
   const selectedLanguage = languages.find((entry) => entry.code === language) || null;
@@ -682,12 +685,12 @@ export default function FullBodyPresenter() {
 
                 <div className="fbp-cost">
                   <div>
-                    <span>Estimated cost</span>
+                    <span>Estimated cost (estimate only)</span>
                     <small>
                       {estimatedSeconds
-                        ? `${estimatedSeconds} seconds at ${formatNaira(
+                        ? `${estimatedSeconds}s render at ${formatNaira(
                             pricing?.ngnPerMinuteKobo || 0,
-                          )} per minute`
+                          )}/min + voice for ${scriptCharacters} characters`
                         : 'Enter a script to estimate speech length'}
                     </small>
                   </div>
@@ -696,9 +699,12 @@ export default function FullBodyPresenter() {
 
                 {pricing && (
                   <p className="ad-preview-note">
-                    Estimate uses ${pricing.usdPerMinute?.toFixed(2)} per minute at ₦
-                    {Number(pricing.ngnPerUsd || 0).toLocaleString('en-NG')}/$. Final cost follows
-                    the provider's verified billed duration. Mock test jobs never touch your wallet.
+                    Estimate only: includes HeyGen Avatar 6 Turbo render
+                    (${pricing.usdPerMinute?.toFixed(2)} per minute) and ElevenLabs voice
+                    (${Number(pricing.speechUsdPer1000Chars || 0).toFixed(2)} per 1,000 characters) at ₦
+                    {Number(pricing.ngnPerUsd || 0).toLocaleString('en-NG')}/$. The provider confirms
+                    the final billed duration; the estimated amount is held and captured only after a
+                    verified video is archived. Mock test jobs never touch your wallet.
                   </p>
                 )}
 
