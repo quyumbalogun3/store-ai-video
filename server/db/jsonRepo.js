@@ -20,6 +20,7 @@ async function load() {
   db.generations ??= [];
   db.transactions ??= [];
   db.files ??= [];
+  db.fullBodyPresenterJobs ??= [];
   return db;
 }
 
@@ -27,6 +28,8 @@ const ownedGeneration = (db, id, userId) =>
   db.generations.find((row) => row.id === id && row.userId === userId) ?? null;
 const ownedAdvertisingJob = (db, id, userId) =>
   (db.advertisingJobs ?? []).find((row) => row.id === id && row.userId === userId) ?? null;
+const ownedPresenterJob = (db, id, userId) =>
+  (db.fullBodyPresenterJobs ?? []).find((row) => row.id === id && row.userId === userId) ?? null;
 
 const ownedFile = (db, id, userId) => db.files.find((row) => row.id === id && row.userId === userId) ?? null;
 
@@ -184,6 +187,59 @@ export function createJsonRepo() {
       });
     },
 
+    /** Hold funds for a real generation. The balance is reduced immediately,
+     *  but the ledger entry stays pending until capture or release. */
+    async reserveWallet({ userId, amountKobo, reference, description = null }) {
+      const amount = Math.round(Number(amountKobo) || 0);
+      if (amount <= 0) return { reserved: false, amountKobo: 0, balanceKobo: (await load()).users.find((u) => u.id === userId)?.walletBalanceKobo ?? 0 };
+      return mutate((db) => {
+        db.transactions ??= [];
+        if (db.transactions.some((row) => row.reference === reference)) {
+          throw new DbConflictError('That transaction reference was already recorded.', { code: 'duplicate_reference' });
+        }
+        const user = db.users.find((entry) => entry.id === userId);
+        const balance = user?.walletBalanceKobo ?? 0;
+        if (!user || balance < amount) return { reserved: false, amountKobo: amount, balanceKobo: balance };
+        user.walletBalanceKobo = balance - amount;
+        const row = { id: randomUUID(), userId, kind: 'charge', amountKobo: -amount, status: 'pending', reference, description, createdAt: now() };
+        db.transactions.push(row);
+        return { reserved: true, amountKobo: amount, balanceKobo: user.walletBalanceKobo, transaction: { ...row } };
+      });
+    },
+
+    /** Convert a pending hold into a completed charge after verified delivery. */
+    async captureWallet({ userId, reference }) {
+      return mutate((db) => {
+        const row = (db.transactions ?? []).find((entry) => entry.userId === userId && entry.reference === reference && entry.kind === 'charge');
+        if (!row) return { captured: false };
+        if (row.status === 'succeeded') return { captured: true, capturedKobo: Math.abs(Number(row.amountKobo) || 0), transaction: { ...row } };
+        if (row.status !== 'pending') return { captured: false, transaction: { ...row } };
+        row.status = 'succeeded';
+        return { captured: true, capturedKobo: Math.abs(Number(row.amountKobo) || 0), transaction: { ...row } };
+      });
+    },
+
+    /** Release a pending hold and return the money exactly once. */
+    async releaseWallet({ userId, reference, releaseReference, description = null }) {
+      return mutate((db) => {
+        db.transactions ??= [];
+        const row = db.transactions.find((entry) => entry.userId === userId && entry.reference === reference && entry.kind === 'charge');
+        if (!row) return { released: false, refundedKobo: 0 };
+        if (row.status === 'failed') return { released: true, refundedKobo: 0, alreadyReleased: true };
+        if (row.status !== 'pending') return { released: false, refundedKobo: 0, captured: true };
+        if (db.transactions.some((entry) => entry.reference === releaseReference)) {
+          throw new DbConflictError('That release reference was already recorded.', { code: 'duplicate_reference' });
+        }
+        const amount = Math.abs(Number(row.amountKobo) || 0);
+        row.status = 'failed';
+        const user = db.users.find((entry) => entry.id === userId);
+        if (user) user.walletBalanceKobo = (user.walletBalanceKobo ?? 0) + amount;
+        const refund = { id: randomUUID(), userId, kind: 'refund', amountKobo: amount, status: 'succeeded', reference: releaseReference, description, createdAt: now() };
+        db.transactions.push(refund);
+        return { released: true, refundedKobo: amount, balanceKobo: user?.walletBalanceKobo ?? 0, refund: { ...refund } };
+      });
+    },
+
     // ── generations ─────────────────────────────────────────────────────────
     async createGeneration(generation) {
       return mutate((db) => {
@@ -266,6 +322,59 @@ export function createJsonRepo() {
     async updateAdvertisingJob(id, userId, patch) {
       return mutate((db) => {
         const row = ownedAdvertisingJob(db, id, userId);
+        if (!row) return null;
+        Object.assign(row, patch, { updatedAt: now() });
+        return { ...row };
+      });
+    },
+
+    // ── full-body presenter jobs ────────────────────────────────────────────
+    async createPresenterJob(job) {
+      return mutate((db) => {
+        db.fullBodyPresenterJobs ??= [];
+        if (job.idempotencyKey && db.fullBodyPresenterJobs.some((row) => row.userId === job.userId && row.idempotencyKey === job.idempotencyKey)) {
+          throw new DbConflictError('That request was already submitted.', { code: 'duplicate_idempotency_key' });
+        }
+        const stamp = now();
+        const row = { id: randomUUID(), createdAt: stamp, updatedAt: stamp, ...job };
+        db.fullBodyPresenterJobs.push(row);
+        return { ...row };
+      });
+    },
+
+    async findPresenterJobByIdempotencyKey(userId, key) {
+      if (!key) return null;
+      const db = await load();
+      const row = db.fullBodyPresenterJobs.find((entry) => entry.userId === userId && entry.idempotencyKey === key);
+      return row ? { ...row } : null;
+    },
+
+    async findActivePresenterJob(userId) {
+      const db = await load();
+      const row = db.fullBodyPresenterJobs
+        .filter((entry) => entry.userId === userId && ['queued', 'processing'].includes(entry.status))
+        .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))[0];
+      return row ? { ...row } : null;
+    },
+
+    async getPresenterJob(id, userId) {
+      const db = await load();
+      const row = ownedPresenterJob(db, id, userId);
+      return row ? { ...row } : null;
+    },
+
+    async listPresenterJobs(userId, limit = 50) {
+      const db = await load();
+      return db.fullBodyPresenterJobs
+        .filter((row) => row.userId === userId)
+        .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
+        .slice(0, limit)
+        .map((row) => ({ ...row }));
+    },
+
+    async updatePresenterJob(id, userId, patch) {
+      return mutate((db) => {
+        const row = ownedPresenterJob(db, id, userId);
         if (!row) return null;
         Object.assign(row, patch, { updatedAt: now() });
         return { ...row };
