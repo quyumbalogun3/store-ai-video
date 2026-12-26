@@ -574,6 +574,14 @@ export function createFullBodyPresenterService({
         failure: 'HeyGen reported completion without a valid video duration. No charge was captured and the wallet hold was released.',
       });
     }
+    if (Number(remote.durationSeconds) > PRESENTER_MAX_SECONDS) {
+      return failJob({
+        jobId,
+        userId,
+        failureCode: 'duration_exceeds_limit',
+        failure: `The provider returned ${Number(remote.durationSeconds)} seconds, exceeding the ${PRESENTER_MAX_SECONDS}-second limit. No charge was captured.`,
+      });
+    }
 
     let videoBuffer = remote.videoBuffer;
     let videoMimeType = remote.mimeType || null;
