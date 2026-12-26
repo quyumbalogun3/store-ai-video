@@ -72,6 +72,13 @@ import {
 import { publicBaseUrl } from './media.js';
 import { getStorage } from './storage/index.js';
 import {
+  PresenterInsufficientFundsError,
+  PresenterNotFoundError,
+  PresenterValidationError,
+  defaultFullBodyPresenterService,
+} from './services/fullBodyPresenter.js';
+import { HeyGenAvatarNotConnectedError } from './services/providers/heygenAvatar.js';
+import {
   StorageValidationError,
   buildStorageKey,
   parseUpload,
@@ -1869,6 +1876,111 @@ api.post('/wallet/topup', requireAuth, async (req, res, next) => {
 });
 
 /* ------------------------------------------------------------------ */
+/* full-body presenter (Phase 1 — separate from existing generators)   */
+/* ------------------------------------------------------------------ */
+
+function fullBodyPresenterService() {
+  return defaultFullBodyPresenterService({ repo: getRepo(), storage: getStorage() });
+}
+
+async function publicPresenterJob(job) {
+  const [characterUrl, storedVideoUrl, audioUrl] = await Promise.all([
+    fileUrl(job.characterFileId, job.userId),
+    job.videoFileId ? fileUrl(job.videoFileId, job.userId) : null,
+    job.audioFileId ? fileUrl(job.audioFileId, job.userId) : null,
+  ]);
+  return {
+    id: job.id,
+    providerId: job.providerId,
+    providerName: job.providerName,
+    providerModel: job.providerModel,
+    engineModelId: job.engineModelId,
+    resolution: job.resolution,
+    status: job.status,
+    script: job.script,
+    voiceId: job.voiceId,
+    voiceName: job.voiceName,
+    language: job.language,
+    speakingStyle: job.speakingStyle,
+    motionPrompt: job.motionPrompt,
+    motionExpressiveness: job.motionExpressiveness,
+    estimatedSeconds: job.estimatedSeconds,
+    durationSeconds: job.durationSeconds,
+    estimatedCostKobo: job.estimatedCostKobo,
+    isMock: job.isMock,
+    walletStatus: job.walletStatus,
+    reservedAmountKobo: job.reservedAmountKobo,
+    capturedAmountKobo: job.capturedAmountKobo,
+    failure: job.failure,
+    failureCode: job.failureCode,
+    message: job.message,
+    characterUrl,
+    videoUrl: storedVideoUrl || (job.videoUrl && !job.isMock ? job.videoUrl : null),
+    audioUrl,
+    createdAt: job.createdAt,
+    completedAt: job.completedAt,
+    updatedAt: job.updatedAt,
+  };
+}
+
+api.get('/full-body-presenter/catalog', requireAuth, async (req, res, next) => {
+  try {
+    const service = fullBodyPresenterService();
+    const wallet = await getRepo().getWallet(req.user.id);
+    res.json({
+      ...service.catalog(),
+      wallet: {
+        balanceKobo: wallet?.balanceKobo ?? wallet?.walletBalanceKobo ?? 0,
+        currency: CURRENCY,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+api.get('/full-body-presenter/jobs', requireAuth, async (req, res, next) => {
+  try {
+    const jobs = await fullBodyPresenterService().listJobs(req.user.id, 50);
+    res.json({ jobs: await Promise.all(jobs.map(publicPresenterJob)) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+api.get('/full-body-presenter/jobs/:id', requireAuth, async (req, res, next) => {
+  try {
+    const job = await fullBodyPresenterService().getJob(req.params.id, req.user.id);
+    res.json({ job: await publicPresenterJob(job) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+api.post('/full-body-presenter/jobs', requireAuth, async (req, res, next) => {
+  try {
+    const repo = getRepo();
+    const service = fullBodyPresenterService();
+    const input = req.body && typeof req.body === 'object' ? req.body : {};
+    let imageUrl = null;
+    if (input.characterFileId) {
+      const file = await repo.getFile(String(input.characterFileId), req.user.id);
+      if (file) imageUrl = await signedUrlFor(file);
+    }
+    const result = await service.submitJob({ userId: req.user.id, input, imageUrl });
+    res.status(result.awaitingProvider ? 202 : 201).json({
+      job: await publicPresenterJob(result.job),
+      duplicate: Boolean(result.duplicate),
+      awaitingProvider: Boolean(result.awaitingProvider),
+      mock: Boolean(result.mock),
+      provider: result.provider || service.providerStatus(),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/* ------------------------------------------------------------------ */
 /* error mapping for the storage/database layers                      */
 /* ------------------------------------------------------------------ */
 
@@ -1889,6 +2001,23 @@ api.use((error, req, res, next) => {
   }
   if (error instanceof DbConflictError) {
     return res.status(409).json({ error: error.code || 'conflict', message: error.message });
+  }
+  if (error instanceof PresenterValidationError) {
+    return res.status(error.status || 400).json({ error: error.code || 'invalid_presenter_request', message: error.message });
+  }
+  if (error instanceof PresenterNotFoundError) {
+    return res.status(404).json({ error: error.code, message: error.message });
+  }
+  if (error instanceof PresenterInsufficientFundsError) {
+    return res.status(402).json({
+      error: error.code,
+      message: error.message,
+      balanceKobo: error.balanceKobo,
+      requiredKobo: error.requiredKobo,
+    });
+  }
+  if (error instanceof HeyGenAvatarNotConnectedError) {
+    return res.status(503).json({ error: error.code, message: error.message, missingEnv: error.missingEnv || [] });
   }
   return next(error);
 });
