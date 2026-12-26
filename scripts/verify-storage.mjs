@@ -449,8 +449,8 @@ async function main() {
     dataDir: r2Dir,
     env: {
       R2_ACCOUNT_ID: 'deadbeefdeadbeefdeadbeefdeadbeef',
-      R2_ACCESS_KEY_ID: 'test-access-key',
-      R2_SECRET_ACCESS_KEY: 'test-secret-key',
+      R2_ACCESS_KEY_ID: 'a'.repeat(64),
+      R2_SECRET_ACCESS_KEY: 'b'.repeat(64),
       R2_BUCKET: 'store-ai-video-test',
     },
   });
@@ -460,6 +460,15 @@ async function main() {
     check('R2 is reported as private', health?.storage?.private === true);
     check('unreachable R2 is reported, not hidden', health?.storage?.connected === false);
     check('R2 failure keeps permanent intent', health?.storage?.persistence === 'permanent');
+    check(
+      'malformed R2_ACCESS_KEY_ID is diagnosed before any network call',
+      health?.storage?.errorCode === 'invalid_access_key_id' && /must be 32 characters/.test(health?.storage?.error || ''),
+      JSON.stringify(health?.storage),
+    );
+    check(
+      'R2 health never echoes credential values',
+      !JSON.stringify(health).includes('a'.repeat(64)) && !JSON.stringify(health).includes('b'.repeat(64)),
+    );
   } finally {
     await stopServer(r2.child);
   }
