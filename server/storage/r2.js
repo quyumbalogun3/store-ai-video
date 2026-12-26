@@ -31,6 +31,27 @@ export function r2Config(env = process.env) {
   return { ...config, missing, configured: missing.length === 0 };
 }
 
+function describeHealthFailure(error) {
+  const httpStatus = Number(error?.$metadata?.httpStatusCode) || null;
+  const errorCode =
+    (typeof error?.Code === 'string' && error.Code) ||
+    (typeof error?.name === 'string' && error.name) ||
+    null;
+  let note = 'Check R2_ACCOUNT_ID, R2_BUCKET and the token permissions (Object Read & Write).';
+  if (httpStatus === 404) {
+    note = 'R2 could not find this bucket. Check R2_BUCKET and R2_ACCOUNT_ID, and confirm the bucket uses the default jurisdiction.';
+  } else if (httpStatus === 403) {
+    note = 'R2 denied access. Check R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, and that the API token has Object Read & Write for this bucket.';
+  } else if (httpStatus === 400) {
+    note = 'R2 rejected the request. Check that R2_ACCOUNT_ID is the Cloudflare account ID, not the bucket name.';
+  } else if (httpStatus === 301 || httpStatus === 307) {
+    note = 'R2 redirected the request. The bucket may belong to another jurisdiction or the account ID is incorrect.';
+  } else if (error?.name === 'AbortError' || error?.name === 'TimeoutError') {
+    note = 'The R2 endpoint did not respond in time. Check R2_ACCOUNT_ID.';
+  }
+  return { httpStatus, errorCode, note };
+}
+
 export function createR2Storage(config) {
   let client = null;
 
@@ -83,6 +104,7 @@ export function createR2Storage(config) {
           error: null,
         };
       } catch (error) {
+        const failure = describeHealthFailure(error);
         return {
           mode: 'r2',
           driver: 's3',
@@ -92,8 +114,10 @@ export function createR2Storage(config) {
           persistence: 'permanent',
           bucket: config.bucket || null,
           missing: [],
+          httpStatus: failure.httpStatus,
+          errorCode: failure.errorCode,
           error: error?.message ?? 'R2 is not reachable.',
-          note: 'Check R2_ACCOUNT_ID, R2_BUCKET and the token permissions (Object Read & Write).',
+          note: failure.note,
         };
       }
     },
