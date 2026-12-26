@@ -1911,15 +1911,15 @@ async function publicPresenterJob(job) {
     walletStatus: job.walletStatus,
     reservedAmountKobo: job.reservedAmountKobo,
     capturedAmountKobo: job.capturedAmountKobo,
-    failure: job.failure,
-    failureCode: job.failureCode,
-    message: job.message,
+    failure: job.failure ?? null,
+    failureCode: job.failureCode ?? null,
+    message: job.message ?? null,
     characterUrl,
-    videoUrl: storedVideoUrl || (job.videoUrl && !job.isMock ? job.videoUrl : null),
-    audioUrl,
+    videoUrl: storedVideoUrl || (job.videoUrl && !job.isMock ? job.videoUrl : null) || null,
+    audioUrl: audioUrl ?? null,
     createdAt: job.createdAt,
-    completedAt: job.completedAt,
-    updatedAt: job.updatedAt,
+    completedAt: job.completedAt ?? null,
+    updatedAt: job.updatedAt ?? null,
   };
 }
 

@@ -59,6 +59,8 @@ export function avatarProviderStatus(env = process.env) {
     statusEndpoint: HEYGEN_AVATAR_STATUS_ENDPOINT,
     connected: false,
     liveEnabled: false,
+    configured: keyPresent,
+    ready: false,
     phase: 1,
     keyPresent,
     missingEnv: LIVE_TRANSPORT_ENABLED || keyPresent ? [] : ['HEYGEN_API_KEY'],

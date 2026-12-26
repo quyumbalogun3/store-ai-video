@@ -93,8 +93,8 @@ async function adapterChecks() {
   console.log('\nProvider adapter (HeyGen Avatar, disabled/mock only)');
   await withEnv({ HEYGEN_API_KEY: undefined, HEYGEN_API_BASE_URL: undefined }, () => {
     const status = avatarProviderStatus({});
-    check('missing key → provider not connected', status.configured === false && status.ready === false);
-    check('model identity is HeyGen Avatar 6 Turbo 1080p', status.providerModel === HEYGEN_AVATAR_MODEL_NAME && status.model === HEYGEN_AVATAR_MODEL && status.resolution === HEYGEN_AVATAR_RESOLUTION && status.providerId === HEYGEN_AVATAR_PROVIDER_ID);
+    check('missing key → provider not connected', status.configured === false && status.connected === false && status.ready === false && status.liveEnabled === false);
+    check('model identity is HeyGen Avatar 6 Turbo 1080p', status.modelName === HEYGEN_AVATAR_MODEL_NAME && status.model === HEYGEN_AVATAR_MODEL && status.resolution === HEYGEN_AVATAR_RESOLUTION && status.id === HEYGEN_AVATAR_PROVIDER_ID);
     check('status exposes no secret fields', !/apiKey|authorization|x-api-key/i.test(JSON.stringify(status)));
   });
 
@@ -106,7 +106,7 @@ async function adapterChecks() {
   } catch (error) {
     refused = error;
   }
-  check('disabled adapter refuses to submit', refused?.code === 'heygen_avatar_not_connected' && /Provider not connected/i.test(refused.message));
+  check('disabled adapter refuses to submit', refused?.code === 'provider_not_connected' && /Provider not connected/i.test(refused.message));
   let mockRefused = null;
   try {
     disabled.mockComplete('x');
@@ -324,7 +324,7 @@ async function serviceChecks() {
   });
   check('mock completion archives a real fixture video privately', completed.job.status === 'completed' && !completed.duplicate && completed.job.videoFileId && storage.objects.size === 1);
   const storedKey = [...storage.objects.keys()][0];
-  check('archived video key is scoped to the owner and video kind', storedKey.includes(ALICE) && /\/video\//.test(storedKey) && storage.objects.get(storedKey)?.contentType === 'video/mp4');
+  check('archived video key is scoped to the owner and video kind', storedKey === `users/${ALICE}/videos/${created.job.id}-presenter.mp4` && storage.objects.get(storedKey)?.contentType === 'video/mp4', storedKey);
   check('mock completion never touches wallet', completed.job.walletStatus === 'unreserved' && completed.job.capturedAmountKobo === 0 && repo.db.balance(ALICE) === 500_000);
   const completedAgain = await mock.completeJob({ jobId: created.job.id, userId: ALICE, result: { providerStatus: 'completed', durationSeconds: 12.4 } });
   check('repeating completion is idempotent (one archived file)', completedAgain.duplicate === true && storage.objects.size === 1);
