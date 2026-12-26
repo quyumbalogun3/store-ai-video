@@ -218,6 +218,10 @@ export function createFullBodyPresenterService({
   if (!repo) throw new Error('A repository is required for the Full-Body Presenter service.');
 
   const providerStatus = () => presenterProviderStatus(env);
+  const runSpeech = (options) => {
+    if (synthesize === synthesizeSpeech) return synthesizeSpeech({ ...options, env });
+    return synthesize(options);
+  };
 
   async function submitJob({ userId, input = {}, imageUrl = null }) {
     if (!userId) throw new PresenterValidationError('Sign in to use the Full-Body Presenter.', 'unauthenticated');
@@ -294,8 +298,8 @@ export function createFullBodyPresenterService({
       return { job, duplicate: false, awaitingProvider: false, mock: true, provider: providerStatus() };
     }
 
-    /* Future live transport (not enabled in Phase 1): reserve first, submit,
-     * and release the hold immediately if HeyGen rejects the request. */
+    /* Live transport is reached only when the adapter's explicit safety gate
+     * is enabled. Reserve before any paid speech or video provider call. */
     const jobId = randomUUID();
     const reservationReference = `fbp_reserve_${jobId}`;
     const reservation = await repo.reserveWallet({
@@ -317,12 +321,64 @@ export function createFullBodyPresenterService({
       reservationReference,
       reservedAmountKobo: estimatedCostKobo,
       reservedAt: new Date().toISOString(),
-      message: 'Provider request submitted. The estimated amount is held until a verified video is delivered.',
+      message: 'Generating the voice track. The estimated amount is held until a verified video is delivered.',
     });
 
     try {
+      const spoken = await runSpeech({
+        text: normalized.script,
+        voiceId: normalized.voice.id,
+        language: normalized.language.code,
+        style: normalized.style.id,
+      });
+      const audioBuffer = spoken?.buffer;
+      if (!Buffer.isBuffer(audioBuffer) || audioBuffer.length < 44) {
+        throw new ProviderError(
+          'The voice provider did not return usable audio. No video was requested and the wallet hold was released.',
+          { provider: 'text-to-speech', code: 'voice_generation_failed', status: 502 },
+        );
+      }
+      const audioDurationSeconds = measureWavDurationMs(audioBuffer) / 1000;
+      if (!Number.isFinite(audioDurationSeconds) || audioDurationSeconds <= 0) {
+        throw new ProviderError(
+          'The generated voice duration could not be measured. No video was requested and the wallet hold was released.',
+          { provider: 'text-to-speech', code: 'voice_duration_invalid', status: 502 },
+        );
+      }
+      if (audioDurationSeconds > PRESENTER_MAX_SECONDS) {
+        return await failJob({
+          jobId,
+          userId,
+          failureCode: 'duration_exceeds_limit',
+          failure: `The generated voice is about ${Math.ceil(audioDurationSeconds)} seconds, exceeding the ${PRESENTER_MAX_SECONDS}-second limit. No video was requested and no charge was captured.`,
+        });
+      }
+      if (!storage) throw new Error('Storage is required to archive generated presenter voices.');
+      const audioKey = buildStorageKey({ userId, kind: 'audio', extension: 'wav', id: `${jobId}-presenter` });
+      await storage.putObject({ key: audioKey, body: audioBuffer, contentType: 'audio/wav' });
+      const audioFile = await repo.createFile({
+        userId,
+        kind: 'audio',
+        storageProvider: storage.mode || 'private',
+        storageKey: audioKey,
+        mimeType: 'audio/wav',
+        sizeBytes: audioBuffer.length,
+        originalName: `full-body-presenter-${jobId}.wav`,
+        generationId: null,
+      });
+      const signedAudio = await storage.signedGetUrl({ key: audioKey, expiresInSeconds: 3600 });
+      const audioUrl = typeof signedAudio === 'string' ? signedAudio : signedAudio?.url;
+      if (!audioUrl) throw new Error('Unable to create a private time-limited URL for the generated voice.');
+
+      job = await repo.updatePresenterJob(job.id, userId, {
+        audioFileId: audioFile.id,
+        estimatedSeconds: Math.max(1, Math.ceil(audioDurationSeconds)),
+        message: 'Voice generated. Submitting the reference image and generated audio to HeyGen.',
+      });
+
       const submitted = await adapter.submit({
         image: { url: imageUrl },
+        audio: { url: audioUrl },
         script: normalized.script,
         voice: normalized.voice,
         language: normalized.language,
@@ -334,7 +390,7 @@ export function createFullBodyPresenterService({
         status: 'processing',
         providerStatus: submitted.providerStatus || 'processing',
         providerJobId: submitted.providerJobId || null,
-        message: 'The provider is rendering your Full-Body Presenter video.',
+        message: 'HeyGen is rendering your Full-Body Presenter video. The estimated amount remains held until the video is verified and archived.',
       });
       return { job, duplicate: false, awaitingProvider: false, provider: providerStatus() };
     } catch (error) {
@@ -360,9 +416,23 @@ export function createFullBodyPresenterService({
       throw new PresenterValidationError('The provider result is not complete yet.', 'provider_not_completed');
     }
 
-    const rawDuration = result.durationSeconds === undefined || result.durationSeconds === null ? job.estimatedSeconds : Number(result.durationSeconds);
+    const hasProviderDuration = result.durationSeconds !== undefined && result.durationSeconds !== null;
+    if (!hasProviderDuration && !job.isMock) {
+      return failJob({
+        jobId,
+        userId,
+        failureCode: 'invalid_duration',
+        failure: 'HeyGen reported completion without a valid video duration. No charge was captured and the wallet hold was released.',
+      });
+    }
+    const rawDuration = hasProviderDuration ? Number(result.durationSeconds) : Number(job.estimatedSeconds);
     if (!Number.isFinite(rawDuration) || rawDuration <= 0) {
-      throw new PresenterValidationError('The provider did not return a valid video duration.', 'invalid_duration');
+      return failJob({
+        jobId,
+        userId,
+        failureCode: 'invalid_duration',
+        failure: 'The provider did not return a valid video duration. No charge was captured and the wallet hold was released.',
+      });
     }
     if (rawDuration > PRESENTER_MAX_SECONDS) {
       return failJob({
@@ -374,16 +444,36 @@ export function createFullBodyPresenterService({
     }
     const durationSeconds = Math.max(1, Math.round(rawDuration));
 
+    const hasVideoBuffer = Buffer.isBuffer(result.videoBuffer) && result.videoBuffer.length > 0;
+    if (!hasVideoBuffer && !job.isMock) {
+      return failJob({
+        jobId,
+        userId,
+        failureCode: 'missing_video',
+        failure: 'HeyGen reported completion without a downloadable video file. No charge was captured and the wallet hold was released.',
+      });
+    }
+
     let videoFileId = null;
-    let videoUrl = result.videoUrl ? String(result.videoUrl) : null;
-    if (Buffer.isBuffer(result.videoBuffer) && result.videoBuffer.length > 0) {
+    let videoUrl = job.isMock && result.videoUrl ? String(result.videoUrl) : null;
+    if (hasVideoBuffer) {
       const mimeType = result.mimeType || sniffMime(result.videoBuffer) || 'video/mp4';
       if (mimeType !== 'video/mp4') {
-        throw new PresenterValidationError('The mock result must be an MP4 video fixture.', 'invalid_video_fixture');
+        throw new PresenterValidationError('The completed video must be an MP4 file.', 'invalid_video_fixture');
       }
       if (!storage) throw new Error('Storage is required to archive completed presenter videos.');
       const storageKey = buildStorageKey({ userId, kind: 'video', extension: 'mp4', id: `${job.id}-presenter` });
-      await storage.putObject({ key: storageKey, body: result.videoBuffer, contentType: mimeType });
+      try {
+        await storage.putObject({ key: storageKey, body: result.videoBuffer, contentType: mimeType });
+      } catch (error) {
+        return failJob({
+          jobId,
+          userId,
+          failureCode: 'storage_archive_failed',
+          failure: 'The completed video could not be archived privately. No charge was captured and the wallet hold was released.',
+          lastProviderError: error?.message || null,
+        });
+      }
       const file = await repo.createFile({
         userId,
         kind: 'video',
@@ -433,6 +523,94 @@ export function createFullBodyPresenterService({
     return { job: updated, duplicate: false };
   }
 
+  async function syncJob({ jobId, userId }) {
+    const job = await repo.getPresenterJob(jobId, userId);
+    if (!job) throw new PresenterNotFoundError();
+    if (job.status === 'completed') return { job, duplicate: true };
+    if (job.status === 'failed' || job.status === 'released') return { job, duplicate: true };
+    if (job.isMock) {
+      throw new PresenterValidationError('Mock jobs cannot be synchronized with a live provider.', 'mock_job_no_provider_sync');
+    }
+    if (!job.providerJobId || !adapter.live) return { job };
+
+    let remote;
+    try {
+      remote = await adapter.fetchStatus(job.providerJobId);
+    } catch (error) {
+      if (error?.retryable) throw error;
+      return failJob({
+        jobId,
+        userId,
+        failureCode: error?.code || 'provider_status_failed',
+        failure: error?.message || 'HeyGen status check failed. No charge was captured and the wallet hold was released.',
+        lastProviderError: error?.message || null,
+      });
+    }
+
+    if (remote.providerStatus === 'failed' || remote.providerStatus === 'cancelled') {
+      return failJob({
+        jobId,
+        userId,
+        failureCode: remote.failureCode || 'generation_failed',
+        failure: remote.failure || 'HeyGen could not complete the video. No charge was captured and any wallet hold was released.',
+        lastProviderError: remote.failureCode || remote.providerStatus,
+      });
+    }
+
+    if (remote.providerStatus !== 'completed') {
+      const updated = await repo.updatePresenterJob(jobId, userId, {
+        status: 'processing',
+        providerStatus: remote.providerStatus || 'processing',
+        message: 'HeyGen is still rendering your Full-Body Presenter video. The wallet hold remains in place.',
+      });
+      return { job: updated, duplicate: false };
+    }
+
+    if (!Number.isFinite(Number(remote.durationSeconds)) || Number(remote.durationSeconds) <= 0) {
+      return failJob({
+        jobId,
+        userId,
+        failureCode: 'invalid_duration',
+        failure: 'HeyGen reported completion without a valid video duration. No charge was captured and the wallet hold was released.',
+      });
+    }
+
+    let videoBuffer = remote.videoBuffer;
+    if (!Buffer.isBuffer(videoBuffer) || videoBuffer.length === 0) {
+      if (!remote.videoUrl) {
+        return failJob({
+          jobId,
+          userId,
+          failureCode: 'missing_video',
+          failure: 'HeyGen reported completion without a downloadable video URL. No charge was captured and the wallet hold was released.',
+        });
+      }
+      try {
+        videoBuffer = await adapter.downloadVideo(remote.videoUrl);
+      } catch (error) {
+        if (error?.retryable) throw error;
+        return failJob({
+          jobId,
+          userId,
+          failureCode: error?.code || 'video_download_failed',
+          failure: error?.message || 'The completed video could not be downloaded from HeyGen. No charge was captured and the wallet hold was released.',
+          lastProviderError: error?.message || null,
+        });
+      }
+    }
+
+    return completeJob({
+      jobId,
+      userId,
+      result: {
+        ...remote,
+        providerStatus: 'completed',
+        videoBuffer,
+        videoUrl: null,
+      },
+    });
+  }
+
   async function failJob({ jobId, userId, failureCode = 'generation_failed', failure = 'The render did not complete.', lastProviderError = null }) {
     const job = await repo.getPresenterJob(jobId, userId);
     if (!job) throw new PresenterNotFoundError();
@@ -476,6 +654,7 @@ export function createFullBodyPresenterService({
     providerStatus,
     submitJob,
     completeJob,
+    syncJob,
     failJob,
     async listJobs(userId, limit = 50) {
       return repo.listPresenterJobs(userId, limit);
