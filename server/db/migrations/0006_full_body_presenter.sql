@@ -13,8 +13,8 @@
 create table if not exists public.full_body_presenter_jobs (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references public.profiles (id) on delete cascade,
-  idempotency_key text,
-  provider_id text not null default 'heygen-avatar',
+  idempotency_key text check (idempotency_key is null or char_length(idempotency_key) <= 160),
+  provider_id text not null default 'heygen-avatar-6',
   provider_name text not null default 'HeyGen',
   provider_model text not null default 'HeyGen Avatar 6 Turbo 1080p',
   engine_model_id text not null default 'heygen-avatar-6-turbo',

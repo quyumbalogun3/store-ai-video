@@ -12,7 +12,7 @@
  */
 import pg from 'pg';
 import { resolveDbConfig } from '../server/db/config.js';
-import { EXPECTED_TABLES, createSchemaInspector } from '../server/db/schema.js';
+import { EXPECTED_TABLES, USER_SCOPED_TABLES, createSchemaInspector } from '../server/db/schema.js';
 import { DB_REQUIRED_ENV } from '../server/db/errors.js';
 
 let failures = 0;
@@ -69,7 +69,7 @@ try {
   line(
     schema.rls.ok,
     'row level security enabled on user tables',
-    schema.rls.ok ? 'profiles, media_files, generations, wallet_transactions' : `missing on ${schema.rls.missing.join(', ')}`,
+    schema.rls.ok ? USER_SCOPED_TABLES.join(', ') : `missing on ${schema.rls.missing.join(', ')}`,
   );
   line(
     schema.rls.policiesMissing.length === 0,

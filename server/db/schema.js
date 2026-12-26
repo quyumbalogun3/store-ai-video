@@ -16,6 +16,7 @@ export const EXPECTED_TABLES = [
   'media_files',
   'generations',
   'advertising_jobs',
+  'full_body_presenter_jobs',
   'wallet_transactions',
   'schema_migrations',
 ];
@@ -26,6 +27,7 @@ export const USER_SCOPED_TABLES = [
   'media_files',
   'generations',
   'advertising_jobs',
+  'full_body_presenter_jobs',
   'wallet_transactions',
 ];
 

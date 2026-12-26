@@ -33,6 +33,11 @@ import {
   createFullBodyPresenterService,
 } from '../server/services/fullBodyPresenter.js';
 import { listMigrations } from '../server/db/migrate.js';
+import {
+  EXPECTED_TABLES,
+  USER_SCOPED_TABLES,
+  createSchemaInspector,
+} from '../server/db/schema.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
@@ -607,6 +612,8 @@ async function migrationChecks() {
   const sql = await fs.readFile(path.join(ROOT, 'server/db/migrations/0006_full_body_presenter.sql'), 'utf8');
   check('creates isolated full_body_presenter_jobs table', /create table if not exists public\.full_body_presenter_jobs/i.test(sql));
   check('has owner user_id foreign key', /user_id uuid not null references public\.profiles/i.test(sql));
+  check('provider default matches configured adapter id', /provider_id text not null default 'heygen-avatar-6'/.test(sql));
+  check('idempotency key length matches service validation', /idempotency_key text check \(idempotency_key is null or char_length\(idempotency_key\) <= 160\)/.test(sql));
   check('RLS enabled on full_body_presenter_jobs', /alter table public\.full_body_presenter_jobs enable row level security/i.test(sql));
   check('owner-only policies cover select/insert/update/delete', ['select', 'insert', 'update', 'delete'].every((op) => new RegExp(`for ${op}[\\s\\S]{0,250}auth\\.uid\\(\\) = user_id`, 'i').test(sql)), 'missing owner policy');
   check('anon has no privileges', /revoke all on public\.full_body_presenter_jobs from anon/i.test(sql) && !/grant[^;]* to anon/i.test(sql));
@@ -614,6 +621,22 @@ async function migrationChecks() {
   check('idempotency key is unique per user', /create unique index if not exists full_body_presenter_jobs_idempotency_uidx[\s\S]{0,120}\(user_id, idempotency_key\)/i.test(sql));
   check('duration/status/wallet/expressiveness constraints present', /status in \('awaiting_provider', 'queued', 'processing', 'completed', 'failed', 'released'\)/i.test(sql) && /duration_seconds integer check \(duration_seconds between 1 and 600\)/i.test(sql) && /wallet_status text not null default 'unreserved'[\s\S]{0,100}'unreserved', 'reserved', 'captured', 'released'/i.test(sql) && /motion_expressiveness in \('default', 'less'\)/i.test(sql));
   check('migration does not alter existing generations/advertising tables', !/alter table public\.(generations|advertising_jobs|profiles|media_files|wallet_transactions)/i.test(sql));
+  check('schema checker expects full_body_presenter_jobs table', EXPECTED_TABLES.includes('full_body_presenter_jobs'));
+  check('schema checker treats full_body_presenter_jobs as user-scoped', USER_SCOPED_TABLES.includes('full_body_presenter_jobs'));
+
+  const rlsInspector = createSchemaInspector(async (text) => {
+    if (text.includes('pg_policies')) return { rows: [] };
+    return { rows: EXPECTED_TABLES.map((name) => ({ name, rls: name !== 'full_body_presenter_jobs' })) };
+  });
+  const rlsSchema = await rlsInspector();
+  check('schema checker reports RLS missing on full_body_presenter_jobs', rlsSchema.rls.missing.includes('full_body_presenter_jobs'));
+
+  const policyInspector = createSchemaInspector(async (text) => {
+    if (text.includes('pg_policies')) return { rows: [] };
+    return { rows: EXPECTED_TABLES.map((name) => ({ name, rls: true })) };
+  });
+  const policySchema = await policyInspector();
+  check('schema checker reports missing ownership policies on full_body_presenter_jobs', policySchema.rls.policiesMissing.includes('full_body_presenter_jobs'));
 }
 
 async function main() {
