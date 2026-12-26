@@ -290,6 +290,25 @@ function makeRepo() {
   return publicRepo;
 }
 
+function makeWav(seconds = 8, byteRate = 16000) {
+  const dataSize = Math.max(1, Math.round(seconds * byteRate));
+  const buffer = Buffer.alloc(44 + dataSize);
+  buffer.write('RIFF', 0, 'ascii');
+  buffer.writeUInt32LE(36 + dataSize, 4);
+  buffer.write('WAVE', 8, 'ascii');
+  buffer.write('fmt ', 12, 'ascii');
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(1, 22);
+  buffer.writeUInt32LE(8000, 24);
+  buffer.writeUInt32LE(byteRate, 28);
+  buffer.writeUInt16LE(2, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write('data', 36, 'ascii');
+  buffer.writeUInt32LE(dataSize, 40);
+  return buffer;
+}
+
 function makeStorage() {
   const objects = new Map();
   return {
@@ -298,6 +317,9 @@ function makeStorage() {
     async putObject({ key, body, contentType }) {
       objects.set(key, { body, contentType });
       return { key };
+    },
+    async signedGetUrl({ key }) {
+      return { url: `https://signed.example/${encodeURIComponent(key)}`, expiresInSeconds: 3600 };
     },
   };
 }
@@ -418,7 +440,8 @@ async function serviceChecks() {
       return { providerStatus: 'processing', providerJobId: 'heygen_real_1' };
     },
   };
-  const live = createFullBodyPresenterService({ repo: liveRepo, storage: liveStorage, adapter: liveAdapter, env: { NGN_PER_USD: '1600' } });
+  const liveSynthesize = async () => ({ buffer: makeWav(8), mimeType: 'audio/wav' });
+  const live = createFullBodyPresenterService({ repo: liveRepo, storage: liveStorage, adapter: liveAdapter, env: { NGN_PER_USD: '1600' }, synthesize: liveSynthesize });
   const submitted = await live.submitJob({ userId: ALICE, input: makeInput(liveVoice), imageUrl: 'https://signed.example/character.png' });
   const heldAmount = submitted.job.reservedAmountKobo;
   check('live-style submit reserves funds before provider render', submitted.job.status === 'processing' && submitted.job.walletStatus === 'reserved' && heldAmount === submitted.job.estimatedCostKobo && heldAmount > 0);
@@ -451,7 +474,7 @@ async function serviceChecks() {
   /* Insufficient balance attempts no job and no hold */
   const poorRepo = await seedRepo();
   poorRepo.db.setBalance(ALICE, 1);
-  const poor = createFullBodyPresenterService({ repo: poorRepo, storage: makeStorage(), adapter: liveAdapter, env: { NGN_PER_USD: '1600' } });
+  const poor = createFullBodyPresenterService({ repo: poorRepo, storage: makeStorage(), adapter: liveAdapter, env: { NGN_PER_USD: '1600' }, synthesize: liveSynthesize });
   let poorError = null;
   const poorVoice = await seedVoiceId(poorRepo);
   try {
