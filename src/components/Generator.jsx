@@ -111,7 +111,7 @@ export default function Generator({ variant = 'hero', onCreated }) {
   /* Defaults from the catalogue. */
   useEffect(() => {
     if (!voiceId && voices.length > 0) {
-      const preferred = voices.find((voice) => voice.id === '21m00Tcm4TlvDq8ikWAM');
+      const preferred = voices.find((voice) => voice.id === 'bIHbv24MWmeRgasZH58o');
       setVoiceId((preferred || voices[0]).id);
     }
   }, [voices, voiceId]);

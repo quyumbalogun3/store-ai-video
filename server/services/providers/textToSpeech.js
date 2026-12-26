@@ -28,6 +28,8 @@ export const SCRIPT_MAX_CHARS = 60000;
 
 /** ElevenLabs stock voices. Only ids from this list are ever sent upstream. */
 export const VOICES = [
+  { id: 'bIHbv24MWmeRgasZH58o', name: 'Will', gender: 'male', accent: 'American', description: 'Friendly, natural commercial voice' },
+  { id: 'bVMeCyTHy58xNoL34h3p', name: 'Jeremy', gender: 'male', accent: 'Irish', description: 'Warm, conversational storyteller' },
   { id: '21m00Tcm4TlvDq8ikWAM', name: 'Rachel', gender: 'female', accent: 'American', description: 'Calm, clear narrator' },
   { id: 'EXAVITQu4vr4xnSDxMaL', name: 'Sarah', gender: 'female', accent: 'American', description: 'Warm, friendly presenter' },
   { id: 'AZnzlk1XvdvUeBnXmlld', name: 'Domi', gender: 'female', accent: 'American', description: 'Confident and energetic' },
