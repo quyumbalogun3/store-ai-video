@@ -122,6 +122,13 @@ async function main() {
   console.log('\nSchema (migrations)');
   /* ---------------------------------------------------------------- */
   const schema = await fs.readFile(path.join(ROOT, 'server/db/migrations/0001_init.sql'), 'utf8');
+  const aspectMigration = await fs
+    .readFile(path.join(ROOT, 'server/db/migrations/0005_generation_aspect_auto.sql'), 'utf8')
+    .catch(() => '');
+  check(
+    'migration 0005 allows the auto aspect ratio used by InfiniteTalk Fast',
+    /aspect_ratio in \('auto'/.test(aspectMigration) && /alter table public\.generations/.test(aspectMigration),
+  );
   const tables = ['profiles', 'media_files', 'generations', 'wallet_transactions'];
   for (const table of tables) {
     check(`schema defines table ${table}`, schema.includes(`create table if not exists public.${table}`));
